@@ -1,0 +1,186 @@
+"""`ian` command line. Same use cases as the MCP server (via IanService)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import shutil
+import sys
+from pathlib import Path
+from typing import Annotated, Any
+
+import typer
+
+from ian.domain.errors import IanError
+from ian.domain.models import AskRequest, Credentials
+
+app = typer.Typer(no_args_is_help=True, add_completion=False,
+                  help="IAN — use your logged-in web AI sessions from the terminal / MCP.")
+
+
+def _svc():
+    from ian.container import service
+
+    return service()
+
+
+def _run(coro: Any) -> Any:
+    try:
+        return asyncio.run(coro)
+    except IanError as exc:
+        typer.secho(f"✗ {exc.code}: {exc.message}", fg="red", err=True)
+        if exc.hint:
+            typer.secho(f"  → {exc.hint}", fg="yellow", err=True)
+        raise typer.Exit(1) from None
+
+
+def _load_cookie_export(path: Path) -> list[dict[str, Any]]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    cookies = data.get("cookies", data) if isinstance(data, dict) else data
+    out = []
+    for c in cookies:
+        out.append({"name": c["name"], "value": c["value"], "domain": c.get("domain", ""),
+                    "path": c.get("path", "/"),
+                    "expires": c.get("expires", c.get("expirationDate", -1)),
+                    "secure": c.get("secure", True), "httpOnly": c.get("httpOnly", False)})
+    return out
+
+
+@app.command()
+def login(
+    provider: str,
+    account: Annotated[str, typer.Option(help="Label for this account.")] = "default",
+    import_file: Annotated[Path | None, typer.Option(
+        "--import", help="Import a cookie export (JSON list, e.g. Firefox Cookie-Editor) "
+                         "instead of opening a browser.")] = None,
+    borrowed: Annotated[bool, typer.Option(
+        help="With --import: another browser/tool still uses this session, so IAN must "
+             "never rotate it (it would log that browser out).")] = False,
+) -> None:
+    """Sign in once. Opens Chrome on a dedicated IAN profile, waits for you to log in,
+    stores the session encrypted and closes the browser."""
+    svc = _svc()
+    info = svc.registry.get(provider).info
+    if import_file:
+        creds = Credentials(provider=info.id, account=account,
+                            cookies=_load_cookie_export(import_file),
+                            owner="borrowed" if borrowed else "ian", minted_by="import")
+    else:
+        from ian.infrastructure.browser.cdp import interactive_login
+
+        typer.echo(f"Opening a dedicated browser window for {info.name}. Sign in there; "
+                   "it closes by itself when done.")
+        creds = _run(interactive_login(info, account,
+                                       on_wait=lambda: typer.echo(".", nl=False)))
+        typer.echo()
+    svc.vault.save(creds)
+    status = _run(svc.provider_status(info.id, account))
+    color = "green" if status["session"] == "fresh" else "yellow"
+    typer.secho(f"✓ {info.name}/{account}: {status['session']} "
+                f"({status.get('detail', '')})", fg=color)
+
+
+@app.command()
+def logout(provider: str, account: str = "default") -> None:
+    """Forget a stored session (the dedicated browser profile is kept)."""
+    _svc().vault.delete(provider, account)
+    typer.echo(f"Removed {provider}/{account}.")
+
+
+@app.command()
+def status(provider: Annotated[str | None, typer.Argument()] = None) -> None:
+    """Probe stored sessions live."""
+    svc = _svc()
+    for pid, account in svc.vault.accounts(provider):
+        s = _run(svc.provider_status(pid, account))
+        typer.echo(json.dumps(s, ensure_ascii=False))
+
+
+@app.command()
+def providers() -> None:
+    """List providers and their capability matrix."""
+    for info in _svc().providers():
+        caps = ", ".join(f"{c.capability.value}:{c.status.value[:5]}" for c in info.capabilities)
+        typer.echo(f"{info.id:10} {info.name:12} {caps}")
+
+
+@app.command()
+def ask(
+    provider: str,
+    prompt: str,
+    conversation: Annotated[str | None, typer.Option("--conversation", "-c")] = None,
+    account: str = "default",
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Send a prompt. Use -c <conversation_id> to continue a thread."""
+    r = _run(_svc().ask(AskRequest(provider, prompt, account=account,
+                                   conversation_id=conversation)))
+    if as_json:
+        typer.echo(json.dumps({"text": r.text, "conversation_id": r.conversation_id,
+                               "url": r.url, "rung": r.rung.value, "elapsed_s": r.elapsed_s},
+                              ensure_ascii=False))
+    else:
+        typer.echo(r.text)
+        typer.secho(f"\n[{r.conversation_id} · {r.elapsed_s}s · {r.rung.value}]", fg="bright_black",
+                    err=True)
+
+
+@app.command()
+def consult(prompt: str, providers: Annotated[list[str], typer.Option("--provider", "-p")]) -> None:
+    """Same prompt to several providers in parallel."""
+    for a in _run(_svc().consult(providers, prompt)):
+        typer.secho(f"── {a.provider} ──", bold=True)
+        typer.echo(a.result.text if a.result else f"error: {a.error}")
+
+
+@app.command()
+def conversations(provider: Annotated[str | None, typer.Argument()] = None,
+                  limit: int = 20) -> None:
+    """Recent conversations."""
+    for c in _svc().list_conversations(provider, limit):
+        typer.echo(f"{c.id:40} {c.turns:3}t  {c.title}")
+
+
+@app.command()
+def mcp() -> None:
+    """Run the MCP server on stdio (what agents launch)."""
+    from ian.interfaces.mcp_server import run
+
+    run()
+
+
+@app.command()
+def install(client: Annotated[str, typer.Argument(help="claude | codex | opencode | gemini")],
+            apply: Annotated[bool, typer.Option(help="Run the command instead of "
+                                                     "printing it.")] = False) -> None:
+    """Register IAN as an MCP server in an agent CLI."""
+    exe = shutil.which("ian") or f"{sys.executable} -m ian"
+    cmds = {
+        "claude": ["claude", "mcp", "add", "-s", "user", "ian", "--", exe, "mcp"],
+        "codex": ["codex", "mcp", "add", "ian", "--", exe, "mcp"],
+        "gemini": ["gemini", "mcp", "add", "ian", exe, "mcp"],
+    }
+    if client == "opencode":
+        typer.echo(json.dumps({"mcp": {"ian": {"type": "local", "command": [exe, "mcp"]}}},
+                              indent=2))
+        typer.echo("↑ merge into ~/.config/opencode/opencode.json")
+        return
+    if client not in cmds:
+        raise typer.BadParameter(f"unknown client {client}")
+    if apply:
+        import subprocess
+
+        raise typer.Exit(subprocess.call(cmds[client]))
+    typer.echo(" ".join(f'"{c}"' if " " in c else c for c in cmds[client]))
+
+
+def main() -> None:
+    for stream in (sys.stdout, sys.stderr):  # Windows consoles default to cp1252
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure:
+            reconfigure(encoding="utf-8", errors="replace")
+    app()
+
+
+if __name__ == "__main__":
+    main()

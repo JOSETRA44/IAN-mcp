@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+dist/
+# never commit sessions or local state
+*.sqlite3
+vault/
+profiles/
+cookies*.json
+auth.json

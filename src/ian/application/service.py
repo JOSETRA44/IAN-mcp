@@ -1,0 +1,174 @@
+"""Use cases. The only place that orchestrates adapters, vault, repo and policies.
+
+Interfaces (MCP server, CLI, a future OpenAI-compatible HTTP API) call this class and
+nothing below it, so every interface gets identical behaviour.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from ian.application.policies import Recovery, next_recovery
+from ian.application.ports import ConversationRepo, CredentialVault, SessionMinter
+from ian.application.registry import ProviderRegistry
+from ian.domain.errors import (
+    CapabilityUnsupported,
+    ConversationNotFound,
+    IanError,
+    NeedsMint,
+    NotLoggedIn,
+    SessionStale,
+)
+from ian.domain.models import (
+    AskRequest,
+    AskResult,
+    Capability,
+    Conversation,
+    Credentials,
+    ProviderInfo,
+    Rung,
+)
+
+
+@dataclass(slots=True)
+class ConsultAnswer:
+    provider: str
+    result: AskResult | None
+    error: dict[str, str | None] | None
+
+
+class IanService:
+    def __init__(
+        self,
+        registry: ProviderRegistry,
+        vault: CredentialVault,
+        conversations: ConversationRepo,
+        minter: SessionMinter | None = None,
+    ):
+        self.registry = registry
+        self.vault = vault
+        self.conversations = conversations
+        self.minter = minter
+        # One in-flight turn per account: web sessions are single-user, and parallel
+        # turns on one account starve each other (gemini-web-api devlog, media lock).
+        self._locks: defaultdict[tuple[str, str], asyncio.Lock] = defaultdict(asyncio.Lock)
+
+    # ---- queries -------------------------------------------------------------------
+
+    def providers(self) -> list[ProviderInfo]:
+        return [a.info for a in self.registry.all()]
+
+    async def provider_status(self, provider: str, account: str = "default") -> dict:
+        adapter = self.registry.get(provider)
+        status: dict = {"provider": provider, "account": account}
+        async with self.vault.lock(provider, account):
+            creds = self.vault.load(provider, account)
+            if creds is None:
+                status |= {"session": "missing", "hint": f"Run `ian login {provider}`."}
+                return status
+            try:
+                status |= {"session": "fresh", "detail": await adapter.check_session(creds)}
+            except IanError as exc:
+                status |= {"session": exc.code, "detail": exc.message, "hint": exc.hint}
+            finally:
+                self.vault.save(creds)  # check_session may have refreshed tokens in place
+        status["minted_by"] = creds.minted_by
+        status["owner"] = creds.owner
+        return status
+
+    def list_conversations(self, provider: str | None = None, limit: int = 20):
+        return self.conversations.list(provider, limit)
+
+    # ---- commands ------------------------------------------------------------------
+
+    async def ask(self, request: AskRequest) -> AskResult:
+        adapter = self.registry.get(request.provider)
+        info = adapter.info
+        if request.files and not info.supports(Capability.FILES):
+            raise CapabilityUnsupported(
+                f"{info.name} does not support file attachments in IAN yet.",
+                hint=self._suggest(Capability.FILES), provider=info.id)
+
+        conversation = None
+        if request.conversation_id:
+            conversation = self.conversations.get(request.conversation_id)
+            if conversation is None or conversation.provider != info.id:
+                raise ConversationNotFound(
+                    f"No {info.id} conversation '{request.conversation_id}'.",
+                    hint="Omit conversation_id to start a new one, or list them with "
+                         "ian_conversations.", provider=info.id)
+
+        async with (self._locks[(info.id, request.account)],
+                    self.vault.lock(info.id, request.account)):
+            creds = self._creds(info, request.account)  # re-read inside the lock: another
+            # process may have rotated the cookies since we last looked
+            result, state = await self._with_recovery(adapter, request, creds, conversation)
+
+        self._remember(info, request, result, state, conversation)
+        return result
+
+    async def consult(self, providers: list[str], prompt: str) -> list[ConsultAnswer]:
+        """Same prompt to several web AIs in parallel — a second (third...) opinion."""
+
+        async def one(pid: str) -> ConsultAnswer:
+            try:
+                return ConsultAnswer(pid, await self.ask(AskRequest(pid, prompt)), None)
+            except IanError as exc:
+                return ConsultAnswer(pid, None, exc.to_dict())
+
+        return list(await asyncio.gather(*(one(p) for p in providers)))
+
+    # ---- internals -----------------------------------------------------------------
+
+    def _creds(self, info: ProviderInfo, account: str) -> Credentials:
+        creds = self.vault.load(info.id, account)
+        if creds is None:
+            raise NotLoggedIn(
+                f"No {info.name} session for account '{account}'.",
+                hint=f"Ask the user to run `ian login {info.id}` (one-time, interactive).",
+                provider=info.id)
+        return creds
+
+    async def _with_recovery(self, adapter, request, creds, conversation):
+        attempt, minted, rung = 0, False, Rung.HTTP
+        while True:
+            started = time.monotonic()
+            try:
+                result, state = await adapter.ask(request, creds, conversation)
+                result.elapsed_s = round(time.monotonic() - started, 2)
+                result.rung = rung
+                return result, state
+            except (SessionStale, NeedsMint) as exc:
+                attempt += 1
+                can_mint = self.minter is not None and self.minter.available(
+                    creds.provider, creds.account) and creds.owner == "ian"
+                action = next_recovery(exc, attempt, can_mint=can_mint, already_minted=minted)
+                if action is Recovery.RAISE:
+                    raise
+                if action is Recovery.MINT:
+                    assert self.minter is not None
+                    creds = await self.minter.mint(adapter.info, creds)
+                    minted, rung = True, Rung.MINT
+                # RETRY: the adapter already refreshed tokens in place on the way out.
+            finally:
+                self.vault.save(creds)  # persist any rotation, even on failure
+
+    def _remember(self, info, request, result, state, conversation) -> None:
+        now = datetime.now(UTC)
+        if conversation is None:
+            conversation = Conversation(
+                id=result.conversation_id, provider=info.id, account=request.account,
+                title=request.prompt.strip().splitlines()[0][:80] if request.prompt.strip()
+                else "(untitled)", state=state, created_at=now, updated_at=now)
+        conversation.state = state
+        conversation.updated_at = now
+        conversation.turns += 1
+        self.conversations.save(conversation)
+
+    def _suggest(self, capability: Capability) -> str:
+        able = [a.info.id for a in self.registry.all() if a.info.supports(capability)]
+        return f"Providers with {capability.value}: {', '.join(able) or 'none yet'}."

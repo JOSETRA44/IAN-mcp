@@ -1,0 +1,145 @@
+"""Gemini web protocol: request building and response parsing. Pure functions, no I/O.
+
+Field positions were learned from the public gemini_webapi project (AGPL — knowledge
+only, no code copied) and verified live on 2026-11-05 (see docs/research). They are
+Google-internal and WILL drift; every lookup goes through `_at()` so a drift surfaces
+as a typed ProtocolDrift instead of an IndexError deep in a stack trace.
+
+Wire format of StreamGenerate (rt=c):
+    )]}'\\n
+    <len>\\n[["wrb.fr", null, "<json body>"], ...]\\n
+    <len>\\n[...]
+Each body is a JSON array: body[1] = [cid, rid], body[4] = candidates,
+candidate[0] = rcid, candidate[1][0] = text, body[25] = context token for the next turn.
+A fatal service error is a part whose part[5][2][0][1][0] is a numeric code.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from typing import Any
+
+# Known service error codes (part[5][2][0][1][0]).
+ERR_TEMPORARY = 1013
+ERR_USAGE_LIMIT = 1037
+ERR_MODEL_INCONSISTENT = 1050
+ERR_MODEL_HEADER_INVALID = 1052
+ERR_BAD_TURN = 1053  # e.g. a turn counter that does not match the conversation
+ERR_IP_BLOCKED = 1060
+
+GENERATE_PATH = "/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate"
+
+
+@dataclass(frozen=True, slots=True)
+class ThreadState:
+    """What Gemini needs to continue a conversation. Opaque outside this provider."""
+
+    cid: str = ""
+    rid: str = ""
+    rcid: str = ""
+    context: str = ""
+
+    def metadata(self) -> list[Any]:
+        # 10-slot metadata block; context token sits in the last slot (2.1-era layout).
+        return [self.cid, self.rid, self.rcid, None, None, None, None, None, None,
+                self.context]
+
+    def to_dict(self) -> dict[str, str]:
+        return {"cid": self.cid, "rid": self.rid, "rcid": self.rcid, "context": self.context}
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any] | None) -> ThreadState:
+        d = d or {}
+        return cls(d.get("cid", ""), d.get("rid", ""), d.get("rcid", ""), d.get("context", ""))
+
+
+@dataclass(slots=True)
+class ParsedReply:
+    text: str = ""
+    thread: ThreadState = field(default_factory=ThreadState)
+    error_code: int | None = None
+    image_urls: list[str] = field(default_factory=list)
+    frames: int = 0
+
+
+def build_generate_form(prompt: str, at_token: str, thread: ThreadState | None,
+                        language: str = "en", file_refs: list[Any] | None = None
+                        ) -> dict[str, str]:
+    """Form body for StreamGenerate. Minimal on purpose: the fewer slots we set, the
+    fewer can drift (the old repo's hand-built 69-slot payload broke silently at 81)."""
+    message = [prompt, 0, None, file_refs or None, None, None, 0]
+    inner: list[Any] = [message, [language], thread.metadata() if thread and thread.cid
+                        else None]
+    return {"f.req": json.dumps([None, json.dumps(inner)]), "at": at_token}
+
+
+def _at(obj: Any, *path: int) -> Any:
+    for i in path:
+        if not isinstance(obj, list) or i >= len(obj):
+            return None
+        obj = obj[i]
+    return obj
+
+
+def iter_frames(raw: str) -> list[list[Any]]:
+    """Split a (possibly partial) response into its JSON frames, tolerating the
+    length-prefix lines and the XSSI guard."""
+    body = raw.removeprefix(")]}'")
+    frames: list[list[Any]] = []
+    for line in body.splitlines():
+        line = line.strip()
+        if not line.startswith("["):
+            continue
+        try:
+            value = json.loads(line)
+        except json.JSONDecodeError:
+            continue  # partial frame while streaming; the next read completes it
+        if isinstance(value, list):
+            frames.append(value)
+    return frames
+
+
+def parse_reply(raw: str, previous: ThreadState | None = None) -> ParsedReply:
+    """Fold every frame into the final reply. Later frames carry the fuller text."""
+    out = ParsedReply(thread=previous or ThreadState())
+    cid, rid, rcid, context = (out.thread.cid, out.thread.rid, out.thread.rcid,
+                               out.thread.context)
+    for frame in iter_frames(raw):
+        for part in frame:
+            if not isinstance(part, list):
+                continue
+            code = _at(part, 5, 2, 0, 1, 0)
+            if isinstance(code, int):
+                out.error_code = code
+            if _at(part, 0) != "wrb.fr" or not isinstance(_at(part, 2), str):
+                continue
+            try:
+                body = json.loads(part[2])
+            except json.JSONDecodeError:
+                continue
+            out.frames += 1
+            cid = _at(body, 1, 0) or cid
+            rid = _at(body, 1, 1) or rid
+            if isinstance(_at(body, 25), str):
+                context = body[25]
+            candidates = _at(body, 4) or []
+            if candidates:
+                cand = candidates[0]
+                rcid = _at(cand, 0) or rcid
+                text = _at(cand, 22, 0) or _at(cand, 1, 0)
+                if isinstance(text, str) and len(text) >= len(out.text):
+                    out.text = text
+                out.image_urls = _image_urls(cand) or out.image_urls
+    out.thread = ThreadState(cid or "", rid or "", rcid or "", context or "")
+    return out
+
+
+def _image_urls(cand: Any) -> list[str]:
+    """Generated images live in candidate[12][7][0][*][0][3][3] (best effort; drifts)."""
+    urls: list[str] = []
+    for img in _at(cand, 12, 7, 0) or []:
+        url = _at(img, 0, 3, 3)
+        if isinstance(url, str) and url.startswith("http"):
+            urls.append(url)
+    return urls

@@ -1,0 +1,59 @@
+[project]
+name = "ian-mcp"
+version = "0.1.0"
+description = "Use your logged-in web AI sessions (Gemini, ChatGPT, Claude.ai, ...) as MCP/CLI tools for terminal agents — HTTP-first, browser only on demand."
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "JOSETRA44", email = "josehuanacomunoz@gmail.com" }]
+requires-python = ">=3.12"
+dependencies = [
+    "cryptography>=43",
+    "curl-cffi>=0.13",
+    "keyring>=25",
+    "mcp>=1.20",
+    "platformdirs>=4",
+    "pydantic>=2.9",
+    "typer>=0.15",
+    "websockets>=14",
+]
+
+[project.scripts]
+ian = "ian.interfaces.cli:main"
+
+# Third-party providers register here; IAN discovers them without core changes.
+[project.entry-points."ian.providers"]
+gemini = "ian.providers.gemini:provider"
+fake = "ian.providers.fake:provider"
+
+[build-system]
+requires = ["uv_build>=0.11.21,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "ian"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["live: hits a real web AI with a real session (opt-in: IAN_LIVE=1)"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+
+[tool.pyright]
+include = ["src"]
+pythonVersion = "3.12"
+typeCheckingMode = "standard"
+
+[dependency-groups]
+dev = [
+    "pyright>=1.1.414",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.4.1.post1",
+    "ruff>=0.17.4",
+]

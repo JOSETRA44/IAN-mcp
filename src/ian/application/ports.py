@@ -1,0 +1,72 @@
+"""Ports: the interfaces the application needs from the outside world.
+
+Infrastructure and providers implement these; use cases depend only on them
+(Clean Architecture dependency rule: arrows point inward).
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import AbstractAsyncContextManager
+from typing import Any, Protocol, runtime_checkable
+
+from ian.domain.models import AskRequest, AskResult, Conversation, Credentials, ProviderInfo
+
+
+@runtime_checkable
+class ProviderAdapter(Protocol):
+    """One web AI. Implementations live in `ian.providers.<id>`.
+
+    An adapter is stateless with respect to accounts: credentials and the conversation's
+    provider-private state are passed in, and updated credentials (rotated cookies,
+    refreshed page tokens) are written back through the `CredentialVault` it was given.
+    """
+
+    info: ProviderInfo
+
+    async def ask(
+        self, request: AskRequest, creds: Credentials, conversation: Conversation | None
+    ) -> tuple[AskResult, dict[str, Any]]:
+        """Send one turn. Returns the result and the conversation state to persist."""
+        ...
+
+    async def check_session(self, creds: Credentials) -> str:
+        """Cheap authenticated probe. Returns a short human-readable status or raises."""
+        ...
+
+
+class StreamingAdapter(ProviderAdapter, Protocol):
+    def ask_stream(
+        self, request: AskRequest, creds: Credentials, conversation: Conversation | None
+    ) -> AsyncIterator[str]: ...
+
+
+class CredentialVault(Protocol):
+    def load(self, provider: str, account: str) -> Credentials | None: ...
+    def save(self, creds: Credentials) -> None: ...
+    def delete(self, provider: str, account: str) -> None: ...
+    def accounts(self, provider: str | None = None) -> list[tuple[str, str]]: ...
+
+    def lock(self, provider: str, account: str) -> AbstractAsyncContextManager[None]:
+        """Exclusive across processes: only one turn/rotation per account at a time."""
+        ...
+
+
+class ConversationRepo(Protocol):
+    def get(self, conversation_id: str) -> Conversation | None: ...
+    def save(self, conversation: Conversation) -> None: ...
+    def list(self, provider: str | None = None, limit: int = 20) -> list[Conversation]: ...
+
+
+class SessionMinter(Protocol):
+    """The `mint` rung: re-issue credentials with a short-lived headless browser pass
+    over the account's dedicated IAN profile. Returns fresh credentials or raises
+    NeedsUser when only an interactive login can help."""
+
+    def available(self, provider: str, account: str) -> bool: ...
+
+    async def mint(self, info: ProviderInfo, creds: Credentials) -> Credentials: ...
+
+
+class Clock(Protocol):
+    def now(self) -> float: ...
