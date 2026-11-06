@@ -103,6 +103,11 @@ def turn_after(conv: dict[str, Any], prompt: str, known_user_ids: set[str]) -> T
         name = (m.get("author") or {}).get("name") or m.get("recipient")
         if name and name not in ("all", "assistant") and name not in out.tool_names:
             out.tool_names.append(name)
+        # ChatGPT apps (e.g. the Deep Research App) identify themselves here.
+        app = ((meta.get("chatgpt_sdk") or {}).get("attribution_id")
+               or (meta.get("invoked_resource") or {}).get("app_name"))
+        if app and app not in out.tool_names:
+            out.tool_names.append(app)
         if _role(m) == "assistant" and meta.get("model_slug"):
             out.model_slug = meta["model_slug"]
     out.text = clean_text("\n\n".join(texts))

@@ -60,10 +60,11 @@ INFO = ProviderInfo(
                        notes="images downloaded over HTTP"),
         CapabilitySpec(Capability.MODEL_SELECTION, _V, _SEND, "2026-11-05",
                        notes="?model=<slug>; reasoning via the catalog's model variants"),
-        CapabilitySpec(Capability.WEB_SEARCH, CapabilityStatus.EXPERIMENTAL, _SEND,
-                       notes="composer tools menu"),
+        CapabilitySpec(Capability.WEB_SEARCH, _V, _SEND, "2026-11-05",
+                       notes="composer tools menu; confirmed by web.run in the record"),
         CapabilitySpec(Capability.DEEP_RESEARCH, CapabilityStatus.EXPERIMENTAL, _SEND,
-                       notes="composer tools menu; long-running: use ian_job"),
+                       notes="starts the Deep Research App (verified); its report stays in "
+                             "ChatGPT's panel, not returned as text"),
         CapabilitySpec(Capability.FILES, _V, _SEND, "2026-11-05",
                        notes="attached through the site's UI (image input verified)"),
     ),
@@ -238,8 +239,14 @@ class ChatGPTAdapter:
         if "web_search" in request.tools:
             applied["web_search"] = turn.searched
         if "deep_research" in request.tools:
-            applied["deep_research"] = turn.model_slug == "research" or any(
-                "research" in n for n in turn.tool_names)
+            started = turn.model_slug == "research" or any(
+                "deep_research" in n.replace(" ", "_").lower() for n in turn.tool_names)
+            applied["deep_research"] = started
+            if started:
+                # Measured 2026-11-05: the Deep Research App delivers its report in its own
+                # panel (widget), not in the conversation record IAN reads over HTTP.
+                applied["report_location"] = "ChatGPT Deep Research panel (open url)"
+                applied["report_in_text"] = False
         if "image_generation" in request.tools:
             applied["images"] = len(artifacts)
         gizmo = conv_json.get("gizmo_id")

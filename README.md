@@ -14,19 +14,30 @@ no API keys; usage counts against your web plan.
 - **Scales to many providers.** Each web AI is a plugin discovered through Python entry
   points ([adding a provider](docs/providers/adding-a-provider.md)).
 
-## Status (2026-11-05)
+## Status (2026-11-06) — every ✅ was verified live on real accounts
 
-| Provider | chat | conversation | images | files | notes |
-|---|---|---|---|---|---|
-| Gemini | ✅ verified | ✅ verified | 🧪 URLs only | planned | fresh `ian login` + HTTP-only use verified; lifetime soak running |
-| Claude.ai | ✅ verified | ✅ verified | — | planned | `login_mode=plain` (normal browser, session read afterwards); ~1.5–3.7 s/turn |
-| ChatGPT | ✅ verified | ✅ verified | ✅ generate + input | ✅ images | HTTP for session/reads/downloads; the site's own UI sends in a ~6-8 s off-screen browser, closed before the answer ([evidence](docs/research/2026-11-05-chatgpt-http.md)) |
-| Grok, MS Copilot | not investigated live | | | | reported to need browser-only anti-bot tokens |
-| NotebookLM, DeepSeek, Qwen, Perplexity | planned | | | | evidence in docs/research |
+| | chat / threads | model choice | reasoning | web search | images | files | deep research | assistants / projects |
+|---|---|---|---|---|---|---|---|---|
+| **Gemini** | ✅ | ✅ (per-account header, confirmed by the reply) | — | — | ✅ generate + download | ✅ upload | ⛔ not wired | ⛔ Gems not wired |
+| **Claude.ai** | ✅ | ✅ | requested; thinking block reported when seen | ✅ | — | ✅ text inline, images/PDF upload | ⛔ | project id accepted (untested: 0 projects) |
+| **ChatGPT** | ✅ | ✅ `?model=` | via model variants (`-thinking`/`-instant`) | ✅ | ✅ generate + input | ✅ | 🧪 starts the Deep Research App; its report stays in ChatGPT's panel | ✅ GPTs (`g-…`), projects |
 
-Login: `ian login <provider>` opens a dedicated Chrome profile with the launch configuration
-Google accepts (see [docs/research/2026-11-05-login-rejection.md](docs/research/2026-11-05-login-rejection.md));
-you sign in yourself, the window closes, and IAN continues over HTTP.
+Every answer carries `applied`: what the **service itself** reported it used (model slug,
+search calls, thinking blocks, files, GPT id) — never an echo of the request. Options a
+provider cannot honour are rejected with a clear error, never silently ignored.
+
+Transport per provider: Gemini HTTP (+ headless `mint` to revive a session); Claude.ai HTTP,
+or from inside the real page when Cloudflare asks for a browser; ChatGPT HTTP for everything
+except the moment of sending (its own UI in a ~6-8 s off-screen browser). IAN never forges
+anti-bot tokens nor replays clearance cookies. Evidence: `docs/research/`.
+
+| Not yet | Why |
+|---|---|
+| Grok, MS Copilot | reported to need browser-only anti-bot tokens (not investigated live) |
+| NotebookLM, DeepSeek, Qwen, Perplexity | next providers; research in docs/research |
+
+Login: `ian login <provider>` (Gemini: DevTools-launched dedicated profile; Claude.ai and
+ChatGPT: a completely normal browser window, session read afterwards). You sign in yourself.
 
 `ian providers` prints the live capability matrix.
 
@@ -35,9 +46,13 @@ you sign in yourself, the window closes, and IAN continues over HTTP.
 ```bash
 uv tool install --from . ian-mcp      # or: uv sync && uv run ian ...
 ian login gemini                      # one-time; a dedicated Chrome window opens
-ian ask gemini "Explain DBSC in one sentence"
+ian catalog chatgpt                   # live models, reasoning, tools, GPTs, projects
+ian ask gemini "Explain DBSC in one sentence" -m "3.1 Pro"
 ian ask gemini "Now in Spanish" -c gemini:c_...   # continue a conversation
-ian consult -p gemini -p chatgpt "Review this idea: ..."
+ian ask claude "Latest Python release?" -t web_search --json   # see "applied"
+ian ask chatgpt "Describe this" -f photo.png -a g-gFt1ghYJl     # file + a GPT
+ian consult -p gemini -p claude -p chatgpt "Review this idea: ..."
+ian jobs                              # background jobs started from MCP
 ian status                            # probe stored sessions
 ```
 
@@ -56,7 +71,9 @@ ian install opencode   # prints the JSON block for opencode.json
 ### MCP tools
 | Tool | Purpose |
 |---|---|
-| `ian_ask` | prompt a web AI; continue with `conversation_id`; `response_format` concise/detailed |
+| `ian_ask` | prompt a web AI with `model`, `reasoning`, `tools` (web_search, deep_research, image_generation), `assistant`, `project`, `files`; continue with `conversation_id`; `background` → job |
+| `ian_catalog` | the account's live models (+ reasoning levels and tools each accepts), plan, assistants, projects |
+| `ian_job` | status / result / cancel of background asks (deep research is always background) |
 | `ian_consult` | same prompt to several web AIs in parallel (second opinions) |
 | `ian_providers` | capability matrix + login state (`check_sessions` to probe live) |
 | `ian_conversations` | recent threads to continue |
@@ -69,8 +86,10 @@ Errors come back as `is_error` with a `code` and an actionable `hint` (e.g.
 src/ian/
   domain/          entities, capability matrix, typed errors — no I/O
   application/     ports, use cases (IanService), recovery policy, provider registry
-  infrastructure/  encrypted vault + cross-process lock, sqlite index, CDP browser (login/mint)
-  providers/       gemini/ (protocol.py pure + adapter), google/ (shared session), fake/
+  infrastructure/  encrypted vault + cross-process lock, sqlite (conversations, jobs),
+                   CDP browser (login / mint), paths (~/.ian)
+  providers/       _sdk/ (WebSession, PageTransport + with_page_fallback, ephemeral_page),
+                   gemini/ claude/ chatgpt/ (protocol.py pure + adapter), google/, fake/
   interfaces/      cli.py (typer), mcp_server.py (MCP SDK v2)
   container.py     composition root
 ```
@@ -81,7 +100,8 @@ Decisions: [ADR-0001 Python](docs/adr/0001-python.md) ·
 ## Environment
 | Var | Purpose |
 |---|---|
-| `IAN_HOME` | state dir (vault, profiles, sqlite); default: user data dir |
+| `IAN_HOME` | state dir (vault, profiles, sqlite, artifacts); default `~/.ian` |
+| `IAN_TIMEZONE` | IANA zone sent to Claude.ai; default: the system zone |
 | `IAN_VAULT_KEY` | base64 AES key instead of the OS keyring (CI/headless) |
 | `IAN_CHROME` | browser executable for login/mint |
 | `IAN_DISABLE_MINT=1` | never relaunch a browser automatically (Workspace accounts) |

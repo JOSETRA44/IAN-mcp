@@ -61,3 +61,17 @@ Measured with no clearance cookies: Gemini chat over HTTP (10.6 s); ChatGPT read
 Claude.ai HTTP challenged → page: chat "C-OK" 3.75 s, continuation "ROBLE" 3.84 s.
 In-browser check on claude.ai was intermittent: once stuck on "Un momento…" for 30 s, next
 open passed in 2 s.
+
+## Stages 3-5 — options, jobs, files (2026-11-06): what was demonstrated
+| Provider | Demonstrated live | Evidence used for `applied` |
+|---|---|---|
+| Claude.ai | `model` (completion + conversation), `web_search` tool (`web_search_v0`), text file inline + image upload, rejection of unknown tools | `message_start.model`; `tool_use:web_search` blocks; file count |
+| Claude.ai | `paprika_mode` is a conversation setting (`PUT` → 202), NOT a completion field (400 "Extra inputs are not permitted"); no thinking block observed on Sonnet 5.5 for the test prompt | reported as `thinking_block_seen` |
+| ChatGPT | `?model=gpt-5-6-instant` honoured; with `web_search`, ChatGPT itself switched `gpt-6-instant` → `gpt-6-thinking` | `model_slug`, `web.run` tool call |
+| ChatGPT | GPT `g-gFt1ghYJl` (Logo Creator) via `/g/<id>`; GPT chats are not in the general list → id taken from the page URL | conversation `gizmo_id` |
+| ChatGPT | tools are chips inside the composer text; clearing the composer after selecting deleted them (fixed) | — |
+| ChatGPT | Deep research now runs as the **Deep Research App** (`connector_openai_deep_research`, widget `internal://deep-research`): IAN starts it (verified), but the report is shown in its panel and was not appended to the conversation after 25+ min | `applied.deep_research`, `report_in_text=false` |
+| Gemini | model selection: header + `inner[79]` model number; reply names the model that answered (Flash-Lite/Pro/Argon/Flash) | label found in the reply |
+| Gemini | `3.8 Flash` (model number 1) hung without `inner[79]`; with it answers (74 s, slow) | — |
+| Gemini | file upload (content-push) text + image; image generation downloaded over HTTP (JPEG) | file answer; artifact bytes |
+| all | background jobs over MCP: `ian_ask(background)` → `job_id` → `ian_job` → done/failed with typed error; dead-process jobs → `interrupted` | job store |

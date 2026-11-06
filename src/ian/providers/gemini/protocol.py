@@ -33,6 +33,8 @@ ERR_IP_BLOCKED = 1060
 ERR_SESSION_REJECTED = 1096
 
 _GEMINI_CITE = re.compile(r"\s*\[cite(?::\s*[\d,\s]+)?\]")
+# Where a generated image belongs Gemini leaves a placeholder link in the text.
+_GEMINI_PLACEHOLDER = re.compile(r"https?://googleusercontent\.com/(?:\w+/)+\d+(?:_\d+)?\n*")
 GENERATE_PATH = "/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate"
 
 
@@ -141,7 +143,7 @@ def parse_reply(raw: str, previous: ThreadState | None = None) -> ParsedReply:
                     out.text = text
                 out.image_urls = _image_urls(cand) or out.image_urls
     out.thread = ThreadState(cid or "", rid or "", rcid or "", context or "")
-    out.text = _GEMINI_CITE.sub("", out.text)
+    out.text = _GEMINI_PLACEHOLDER.sub("", _GEMINI_CITE.sub("", out.text)).strip()
     return out
 
 

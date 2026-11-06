@@ -63,11 +63,21 @@ LOGIN_HINT = "Ask the user to run `ian login claude`."
 HEADERS = {"Origin": p.BASE, "Referer": f"{p.BASE}/new", "Accept": "application/json"}
 
 
+def _local_timezone() -> str:
+    """IANA name of the machine's zone (Claude dates answers with it); UTC if unknown."""
+    try:
+        from tzlocal import get_localzone_name
+
+        return get_localzone_name() or "UTC"
+    except Exception:
+        return "UTC"
+
+
 class ClaudeWebAdapter:
     info = INFO
 
     def __init__(self, timezone: str | None = None):
-        self.timezone = timezone or os.environ.get("IAN_TIMEZONE", "UTC")
+        self.timezone = timezone or os.environ.get("IAN_TIMEZONE") or _local_timezone()
 
     def _session(self, creds: Credentials) -> WebSession:
         return WebSession(creds, INFO.name, ("claude.ai",), read_timeout=300, headers=HEADERS)
