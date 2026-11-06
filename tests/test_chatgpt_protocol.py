@@ -160,3 +160,20 @@ async def test_persistent_429_is_a_typed_rate_limit(monkeypatch):
     with pytest.raises(QuotaExhausted):
         await cg.ChatGPTAdapter()._wait_answer(_Session([_Resp(429)]), {}, "c1", "hola", set(),
                                                timeout=100)
+
+
+async def test_rate_limit_gives_up_early_not_after_the_whole_answer_window(monkeypatch):
+    import ian.providers.chatgpt as cg
+    from ian.domain.errors import QuotaExhausted
+
+    now = [0.0]
+    monkeypatch.setattr(cg.time, "monotonic", lambda: now[0])
+
+    async def fake_sleep(s):
+        now[0] += s
+    monkeypatch.setattr(cg.asyncio, "sleep", fake_sleep)
+    with pytest.raises(QuotaExhausted) as err:
+        await cg.ChatGPTAdapter()._wait_answer(_Session([_Resp(429)]), {}, "c1", "hola", set(),
+                                               timeout=300)
+    assert now[0] <= cg.RATE_LIMIT_GIVE_UP_S + cg.MAX_BACKOFF_S  # not ~300 s
+    assert "Still rate-limited" in err.value.hint

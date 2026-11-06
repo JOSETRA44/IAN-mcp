@@ -277,3 +277,37 @@ image was produced, and credited honesty about the failure.
 | Evaluation strategy | Built and run | §4, §7: 50 isolated runs + blind judge, plus §8 |
 | Architecture problems | Main ones fixed | detached workers, per-row writes, retention, typed rate limits |
 | Open | — | image reliability re-measure after the rate limit clears; Gemini image refusals; opinion tasks where the user asks for independent views (not yet in the task set) |
+
+## 10. Explicit second opinions, and images under a rate limit (2026-11-06)
+
+**opinion-explicit** (the user asks for independent views; n = 3, isolated):
+
+| Cond. | wall s | cost $ | IAN calls | Judge | Rubric |
+|---|---|---|---|---|---|
+| baseline | 24.2 | 0.076 | – | 0 wins | 2/12 |
+| ian | 32.2 | 0.067 | 2 (`ian_providers`, `ian_consult`) | 3 wins (one verdict unparsed, rubric 4/4 vs 1/4) | **12/12** |
+
+Without IAN the agent cannot get other views and says so. With IAN it checked
+`ian_providers`, **skipped ChatGPT because health was `down`** (the rate limit below), and
+ran an independent, blind consultation of Gemini and Claude.ai (≈ 6–10 s each, turns traced
+as `deliberation:round1`). The health signal changed the agent's routing exactly as
+intended.
+
+**capability-image, again:** ChatGPT kept answering HTTP 429 for over an hour; IAN now
+reports it as `quota_exhausted` with a hint instead of a phantom "did not register". One
+run still waited 334 s because the backoff persisted for the whole answer window; fixed:
+IAN gives up after 60 s of uninterrupted rate limiting, with the conversation URL in the
+hint (offline test). Gemini answered every image request in 2–15 s with text saying it
+cannot create images right now — its own reply, surfaced as text, no image claimed.
+A clean image measurement needs ChatGPT to stop rate-limiting the account; it was not
+forced.
+
+**Scoreboard after all runs (isolated, blind judge):**
+
+| Task kind | IAN effect on quality | Extra cost | Unnecessary use |
+|---|---|---|---|
+| control (2 tasks, n = 10) | none (ties) | ≈ 0 | **0 calls** |
+| past context (n = 5) | **20/20 vs 5/20** | +11.6 s, +$0.04 | – |
+| opinion, not requested (n = 5) | none (agent rightly did not consult) | ≈ 0 | 0 calls |
+| opinion, requested (n = 3) | **12/12 vs 2/12** | +8 s | – |
+| real image (n = 7) | blocked by ChatGPT 429 / Gemini refusals; discovery fixed (0/5 → 7/7 attempts) | – | – |

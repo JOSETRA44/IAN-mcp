@@ -87,6 +87,7 @@ ANSWER_TIMEOUT_S = 300
 REGISTER_POLL_S = 2.0
 ANSWER_POLL_S = (2.0, 4.0)  # first 30 s, then
 MAX_BACKOFF_S = 30.0
+RATE_LIMIT_GIVE_UP_S = 60.0  # rate-limited this long without a break: stop, report it
 
 
 def _rate_limited(r: Any) -> QuotaExhausted:
@@ -380,13 +381,20 @@ class ChatGPTAdapter:
         deadline = start + timeout
         turn = p.Turn()
         limited: QuotaExhausted | None = None
+        limited_since: float | None = None
         attempt = 0
         while time.monotonic() < deadline:
             try:
                 conv = await self._get_json(s, f"/backend-api/conversation/{conv_id}", auth)
-                limited, attempt = None, 0
+                limited, attempt, limited_since = None, 0, None
             except QuotaExhausted as exc:
                 limited = exc
+                limited_since = limited_since or time.monotonic()
+                if time.monotonic() - limited_since > RATE_LIMIT_GIVE_UP_S:
+                    exc.hint = (f"Still rate-limited after {RATE_LIMIT_GIVE_UP_S:.0f}s. The "
+                                f"answer may appear at {BASE}/c/{conv_id}; wait before "
+                                "sending more.")
+                    raise exc from None
                 await asyncio.sleep(_backoff(exc, attempt))
                 attempt += 1
                 continue
