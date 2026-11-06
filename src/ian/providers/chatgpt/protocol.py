@@ -158,7 +158,7 @@ def parse_gizmos(items: list[Any], kind: str) -> list[NamedItem]:
 
 
 _CONV_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-_CITE = re.compile(r"\s*<Cite\b[^>]*/>|\ue200[^\ue201]*\ue201")
+_CITE = re.compile(r"\s*<Cite\b[^>]*/>|\ue200[^\ue201]*\ue201|</?text\b[^>]*>")
 
 
 def looks_like_conversation_id(value: str) -> bool:

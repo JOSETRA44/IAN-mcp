@@ -6,7 +6,9 @@ Google cookie jar, no browser running.
 
 from __future__ import annotations
 
+import mimetypes
 import random
+import uuid
 from typing import Any
 
 from ian.domain.errors import (
@@ -29,11 +31,15 @@ from ian.domain.models import (
     ProviderInfo,
     Rung,
 )
+from ian.infrastructure import paths
 from ian.providers.gemini import protocol as p
 from ian.providers.google.session import GoogleWebSession, stale
 
 APP_URL = "https://gemini.google.com/app"
 BASE = "https://gemini.google.com"
+UPLOAD_URL = "https://content-push.googleapis.com/upload"
+UPLOAD_HEADERS = {"Origin": BASE, "Referer": BASE + "/", "X-Tenant-Id": "bard-storage",
+                  "Push-ID": "feeds/mcudyrk2a4khkz"}
 
 _V, _E, _U = CapabilityStatus.VERIFIED, CapabilityStatus.EXPERIMENTAL, CapabilityStatus.UNSUPPORTED
 
@@ -47,7 +53,7 @@ INFO = ProviderInfo(
         CapabilitySpec(Capability.CONVERSATION, _V, (Rung.HTTP, Rung.MINT), "2026-11-05"),
         CapabilitySpec(Capability.IMAGE_GENERATION, _E, (Rung.HTTP,),
                        notes="URLs returned; byte download is spike S2"),
-        CapabilitySpec(Capability.FILES, _U, notes="content-push upload: planned"),
+        CapabilitySpec(Capability.FILES, _E, (Rung.HTTP,), notes="content-push upload"),
         CapabilitySpec(Capability.MODEL_SELECTION, _V, (Rung.HTTP, Rung.MINT), "2026-11-05",
                        notes="per-account model header; confirmed by the response"),
         CapabilitySpec(Capability.DEEP_RESEARCH, _U, notes="planned"),
@@ -63,6 +69,47 @@ LOGIN_HINT = "Ask the user to run `ian login gemini`."
 class GeminiAdapter:
     info = INFO
     ACCEPTS = frozenset({"model"})
+
+    async def _upload(self, s: GoogleWebSession, request: AskRequest) -> list[Any] | None:
+        """content-push upload (knowledge from gemini_webapi); returns message[3] refs."""
+        if not request.files:
+            return None
+        refs: list[Any] = []
+        for a in request.files:
+            mime = a.mime or mimetypes.guess_type(a.path.name)[0] or "application/octet-stream"
+            r = await s.request("POST", UPLOAD_URL, headers=UPLOAD_HEADERS,
+                                multipart={"file": (a.path.name, mime, a.path.read_bytes())},
+                                allow_redirects=True)
+            if r.status_code != 200 or not r.text.strip():
+                raise UpstreamError(f"Gemini file upload failed (HTTP {r.status_code}).",
+                                    provider=INFO.id)
+            refs.append([[r.text.strip()], a.path.name])
+        return refs
+
+    async def _download_images(self, s: GoogleWebSession, urls: list[str],
+                               cid: str) -> list[Artifact]:
+        """Generated images over HTTP with the session; full-size suffix when absent.
+        A URL that will not download is returned as-is (still viewable in a browser)."""
+        out: list[Artifact] = []
+        target = paths.artifacts_dir() / "gemini"
+        target.mkdir(parents=True, exist_ok=True)
+        for url in urls:
+            full = url if "=s" in url.rsplit("/", 1)[-1] else url + "=s2048-rj"
+            try:
+                r = await s.request("GET", full, allow_redirects=True,
+                                    headers={"Referer": BASE + "/"})
+            except UpstreamError:
+                r = None
+            ctype = (r.headers.get("content-type", "") if r is not None else "").split(";")[0]
+            if r is None or r.status_code != 200 or not ctype.startswith("image/"):
+                out.append(Artifact(kind="image", url=url))
+                continue
+            ext = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}.get(ctype,
+                                                                                       ".img")
+            path = target / f"{cid.removeprefix('c_')[:8]}-{uuid.uuid4().hex[:8]}{ext}"
+            path.write_bytes(r.content)
+            out.append(Artifact(kind="image", path=path, mime=ctype))
+        return out
 
     def __init__(self, language: str = "es"):
         self.language = language
@@ -124,7 +171,7 @@ class GeminiAdapter:
             r = await s.request(
                 "POST", BASE + p.GENERATE_PATH, params=params,
                 data=p.build_generate_form(request.prompt, tokens["at"], previous,
-                                           self.language),
+                                           self.language, await self._upload(s, request)),
                 headers={"Origin": BASE, "Referer": BASE + "/", "X-Same-Domain": "1",
                          "Content-Type": "application/x-www-form-urlencoded;charset=utf-8",
                          **extra_headers})
@@ -133,6 +180,9 @@ class GeminiAdapter:
                 raise stale(INFO.id, INFO.name, f"HTTP {r.status_code}")
             if r.status_code != 200:
                 raise UpstreamError(f"Gemini returned HTTP {r.status_code}", provider=INFO.id)
+            early = p.parse_reply(r.text, previous)
+            images = await self._download_images(s, early.image_urls, early.thread.cid) \
+                if early.image_urls else []
 
         reply = p.parse_reply(r.text, previous)
         if reply.error_code == p.ERR_SESSION_REJECTED:
@@ -151,7 +201,7 @@ class GeminiAdapter:
         result = AskResult(
             provider=INFO.id, text=reply.text, conversation_id=f"gemini:{native}",
             url=f"{APP_URL}/{native.removeprefix('c_')}" if native else None,
-            artifacts=[Artifact(kind="image", url=u) for u in reply.image_urls])
+            artifacts=images)
         if labels:
             # Verified 2026-11-05: the response names the model that answered.
             used = [lbl for lbl in labels if lbl in r.text]

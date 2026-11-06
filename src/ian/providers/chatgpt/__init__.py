@@ -158,12 +158,18 @@ class ChatGPTAdapter:
             url = self._start_url(request, conv_id)
             async with ephemeral_page(INFO.id, creds.account, url, HOST) as page:
                 await self._wait_ready(page, hydrate_snippet)
+                # Clear unsent drafts FIRST: a selected tool becomes a chip inside the
+                # composer text, and clearing afterwards deleted it (observed 2026-11-05).
+                await page.replace_text(COMPOSER, "")
                 for tool in request.tools:
                     await self._select_tool(page, tool)
                 if files:
                     await page.attach_files(FILE_INPUT, files)
                     await asyncio.sleep(3 + 2 * len(files))  # let the site upload them
-                await page.replace_text(COMPOSER, request.prompt)
+                if request.tools:  # cursor sits right after the tool chips
+                    await page.cdp("Input.insertText", {"text": request.prompt})
+                else:
+                    await page.replace_text(COMPOSER, request.prompt)
                 await asyncio.sleep(0.4)
                 await page.press_enter()
                 conv_id = await self._wait_registered(s, auth, request.prompt, conv_id,

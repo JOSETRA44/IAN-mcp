@@ -191,6 +191,23 @@ def conversations(provider: Annotated[str | None, typer.Argument()] = None,
 
 
 @app.command()
+def jobs(job_id: Annotated[str | None, typer.Argument()] = None) -> None:
+    """Background jobs started by an MCP client (status / result)."""
+    from ian.container import jobs as runner
+
+    store = runner().store
+    if job_id:
+        job = store.get(job_id)
+        from dataclasses import asdict
+
+        typer.echo(json.dumps(asdict(job) if job else {"error": "not found"},
+                              ensure_ascii=False, indent=1, default=str))
+        return
+    for j in store.recent(20):
+        typer.echo(f"{j.id}  {j.status:11} {j.provider:8} {j.prompt[:60]}")
+
+
+@app.command()
 def mcp() -> None:
     """Run the MCP server on stdio (what agents launch)."""
     from ian.interfaces.mcp_server import run

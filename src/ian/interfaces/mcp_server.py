@@ -17,7 +17,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from ian.container import service
+from ian.container import jobs, service
 from ian.domain.errors import IanError
 from ian.domain.models import AskRequest, Attachment
 from ian.infrastructure.security.redact import redact
@@ -86,6 +86,9 @@ async def ian_ask(
     project: Annotated[str | None, Field(description="Project id from ian_catalog.")] = None,
     account: Annotated[str, Field(description="Account label; 'default' unless the user "
                                               "set up several.")] = "default",
+    background: Annotated[bool, Field(
+        description="Return a job_id immediately and run in the background (poll ian_job). "
+                    "Forced for deep_research, which takes many minutes.")] = False,
     response_format: Literal["concise", "detailed"] = "concise",
 ) -> dict[str, Any]:
     """Send a prompt to a web AI assistant using the user's logged-in session and return
@@ -94,10 +97,15 @@ async def ian_ask(
     for a in attachments:
         if not a.path.is_file():
             raise ToolError(json.dumps({"code": "bad_file", "message": f"Not a file: {a.path}"}))
-    result = await service().ask(AskRequest(
+    request = AskRequest(
         provider=provider, prompt=prompt, account=account, conversation_id=conversation_id,
         files=attachments, model=model, reasoning=reasoning, tools=tuple(tools or ()),
-        assistant=assistant, project=project))
+        assistant=assistant, project=project)
+    if background or "deep_research" in request.tools:
+        job = jobs().start(request)
+        return {"job_id": job.id, "status": job.status,
+                "hint": "Poll ian_job(job_id) until status is done/failed."}
+    result = await service().ask(request)
     text, truncated = _clip(result.text, response_format)
     out: dict[str, Any] = {"provider": result.provider, "text": text,
                            "conversation_id": result.conversation_id}
@@ -177,6 +185,35 @@ async def ian_catalog(
         "projects": [{"id": x.id, "name": x.name} for x in c.projects],
         "notes": c.notes,
     }
+
+
+@mcp.tool(annotations=ToolAnnotations(title="Background job", read_only_hint=False,
+                                      open_world_hint=False, destructive_hint=False))
+@_tool_errors
+async def ian_job(
+    job_id: Annotated[str | None, Field(description="Job id from ian_ask(background=...). "
+                                                    "Omit to list recent jobs.")] = None,
+    action: Literal["status", "cancel"] = "status",
+) -> dict[str, Any]:
+    """Status/result of a background ian_ask (deep research, long generations), or cancel
+    it. Without job_id, lists recent jobs."""
+    runner = jobs()
+    if job_id is None:
+        return {"jobs": [{"job_id": j.id, "provider": j.provider, "status": j.status,
+                          "prompt": j.prompt[:80]} for j in runner.store.recent(20)]}
+    if action == "cancel":
+        return {"job_id": job_id, "cancelled": runner.cancel(job_id)}
+    job = runner.store.get(job_id)
+    if job is None:
+        raise ToolError(json.dumps({"code": "job_not_found", "message": f"No job {job_id}."}))
+    out: dict[str, Any] = {"job_id": job.id, "provider": job.provider, "status": job.status,
+                           "elapsed_s": round(job.updated_at - job.created_at, 1)}
+    if job.result:
+        out["result"] = {k: job.result.get(k) for k in ("text", "conversation_id", "url",
+                                                         "model", "applied", "artifacts")}
+    if job.error:
+        out["error"] = job.error
+    return out
 
 
 @mcp.tool(annotations=ToolAnnotations(title="Recent conversations", read_only_hint=True,
