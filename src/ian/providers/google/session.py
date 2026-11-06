@@ -16,12 +16,14 @@ Measured facts this code is built on (docs/research/2026-11-05-session-evidence.
 
 from __future__ import annotations
 
+import asyncio
 import random
 import re
 import time
-from typing import Any
+from typing import Any, Literal
 
 from curl_cffi.requests import AsyncSession
+from curl_cffi.requests.exceptions import RequestException
 
 from ian.domain.errors import NeedsMint, NeedsUser, SessionStale, UpstreamError
 from ian.domain.models import Credentials
@@ -42,7 +44,7 @@ class GoogleWebSession:
         self.creds = creds
         self.provider_name = provider_name
         self.login_hint = login_hint
-        self.http = AsyncSession(impersonate=IMPERSONATE, timeout=120)
+        self.http = AsyncSession(impersonate=IMPERSONATE, timeout=(15, 120))  # (connect, read)
         for c in creds.cookies:
             if _TRACKED_DOMAIN.search((c.get("domain") or "").lstrip(".")):
                 self.http.cookies.set(c["name"], c["value"], domain=c.get("domain", ""),
@@ -55,6 +57,24 @@ class GoogleWebSession:
         self.sync_back()
         await self.http.close()
 
+    async def request(self, method: Literal["GET", "POST"], url: str, **kw: Any) -> Any:
+        """HTTP with one retry on transient network failures (DNS, connect, reset).
+
+        Network trouble is not an auth problem: it must surface as a typed, retryable
+        UpstreamError — never as a raw curl traceback, never as SessionStale (which
+        would make the recovery policy relaunch a browser for nothing)."""
+        for attempt in (1, 2):
+            try:
+                return await self.http.request(method, url, **kw)
+            except RequestException as exc:
+                if attempt == 2:
+                    raise UpstreamError(
+                        f"Network error talking to {self.provider_name}: "
+                        f"{type(exc).__name__}", provider=self.creds.provider,
+                        hint="Check the internet connection/DNS and retry.") from None
+                await asyncio.sleep(2)
+        raise AssertionError("unreachable")
+
     # ---- tokens --------------------------------------------------------------------
 
     async def page_tokens(self, app_url: str, *, force: bool = False) -> dict[str, str]:
@@ -62,7 +82,7 @@ class GoogleWebSession:
         if not force and t.get("at") and t.get("bl"):
             return t
         await self.maybe_rotate()
-        r = await self.http.get(app_url, allow_redirects=True)
+        r = await self.request("GET", app_url, allow_redirects=True)
         if "accounts.google.com" in str(r.url) or r.status_code in (401, 403):
             raise self._dead_session("login wall when loading the app")
         if r.status_code != 200:

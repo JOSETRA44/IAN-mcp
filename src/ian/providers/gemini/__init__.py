@@ -71,8 +71,8 @@ class GeminiAdapter:
             tokens = await s.page_tokens(APP_URL)
             params = {"hl": self.language, "_reqid": str(random.randint(100000, 999999)),
                       "rt": "c", "bl": tokens.get("bl", ""), "f.sid": tokens.get("sid", "")}
-            r = await s.http.post(
-                BASE + p.GENERATE_PATH, params=params,
+            r = await s.request(
+                "POST", BASE + p.GENERATE_PATH, params=params,
                 data=p.build_generate_form(request.prompt, tokens["at"], previous,
                                            self.language),
                 headers={"Origin": BASE, "Referer": BASE + "/", "X-Same-Domain": "1",

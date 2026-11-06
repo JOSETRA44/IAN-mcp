@@ -43,3 +43,13 @@ the split (nlm-style not rejected, ian-style rejected) but reaching the next ste
 2-step-verification prompt on the user's real account, so bisection was stopped.
 **Fix:** `cdp._launch` now reproduces the nlm configuration in full; `interactive_login` opens the
 product page and finishes only when back on the product host with the auth cookies.
+
+## End-to-end validation after the fix (2026-11-05)
+Fresh `ian login gemini` in IAN's own dedicated profile (no NotebookLM material), human sign-in:
+- login completed; validated over HTTP (`fresh`); Chrome closed; 0 Chrome processes afterwards.
+- vault: 56 cookies, `owner=ian`, `minted_by=cdp-chrome`, no plaintext cookie value on disk.
+- with Chrome closed, new processes: `ian status` fresh · CLI new turn + continuation
+  (turn 2 recalled the keyword, same cid, ~4–5 s) · MCP stdio `ian_ask` new + continue.
+- Found and fixed: a DNS timeout surfaced as a raw curl traceback after 120 s → now 15 s
+  connect timeout, one retry, typed `UpstreamError` (never `SessionStale`, so no needless mint).
+Not yet measured: session lifetime with HTTP-only upkeep (spike S1, multi-day).
