@@ -1,3 +1,5 @@
+import pytest
+
 from ian.providers.chatgpt import protocol as p
 
 
@@ -101,3 +103,60 @@ def test_tool_at_mention_prefix_still_matches_the_prompt():
     assert turn.user_id == "u"
     assert p.normalize_prompt("@Create image draw a cat") == "draw a cat"
     assert p.normalize_prompt("@someone else wrote this") == "@someone else wrote this"
+
+
+class _Resp:
+    def __init__(self, status, body=None, headers=None):
+        self.status_code, self._body, self.headers = status, body, headers or {}
+
+    def json(self):
+        return self._body
+
+
+class _Session:
+    def __init__(self, responses):
+        self.responses, self.calls = list(responses), 0
+
+    async def request(self, method, url, **kw):
+        self.calls += 1
+        return self.responses.pop(0) if len(self.responses) > 1 else self.responses[0]
+
+
+def _done_conv():
+    return {"current_node": "a", "mapping": {
+        "u": {"id": "u", "parent": None, "message": {
+            "id": "u", "author": {"role": "user"},
+            "content": {"content_type": "text", "parts": ["hola"]}}},
+        "a": {"id": "a", "parent": "u", "message": {
+            "id": "a", "author": {"role": "assistant"}, "end_turn": True,
+            "status": "finished_successfully",
+            "content": {"content_type": "text", "parts": ["respuesta"]}}}}}
+
+
+async def test_answer_wait_backs_off_on_429_then_succeeds(monkeypatch):
+    import ian.providers.chatgpt as cg
+
+    slept = []
+
+    async def fake_sleep(s):
+        slept.append(s)
+    monkeypatch.setattr(cg.asyncio, "sleep", fake_sleep)
+    s = _Session([_Resp(429, headers={"retry-after": "7"}), _Resp(429), _Resp(200, _done_conv())])
+    turn = await cg.ChatGPTAdapter()._wait_answer(s, {}, "c1", "hola", set(), timeout=60)
+    assert turn.complete and s.calls == 3
+    assert slept[:2] == [7.0, 4.0]  # Retry-After honoured, then exponential
+
+
+async def test_persistent_429_is_a_typed_rate_limit(monkeypatch):
+    import ian.providers.chatgpt as cg
+    from ian.domain.errors import QuotaExhausted
+
+    clock = iter(range(0, 10_000, 20))
+    monkeypatch.setattr(cg.time, "monotonic", lambda: next(clock))
+
+    async def fake_sleep(s):
+        return None
+    monkeypatch.setattr(cg.asyncio, "sleep", fake_sleep)
+    with pytest.raises(QuotaExhausted):
+        await cg.ChatGPTAdapter()._wait_answer(_Session([_Resp(429)]), {}, "c1", "hola", set(),
+                                               timeout=100)

@@ -108,7 +108,8 @@ a normal browser. `quota_exhausted`: try another provider or wait.
 | Unbiased opinions | `ian_consult(providers, neutral_prompt, mode="independent")` |
 | Contested / high stakes | `ian_consult(..., mode="debate")` |
 | Specific model/GPT/tool | `ian_catalog(provider)` → `ian_ask(..., model/assistant/tools)` |
-| Images / files | `ian_ask(..., tools=["image_generation"])`, `files=[paths]` |
+| Real images | ChatGPT: `ian_ask("chatgpt", prompt, tools=["image_generation"])`; Gemini: ask for the image in the prompt. Use `artifacts[].path`; check `applied.images` before saying an image exists |
+| Files | `ian_ask(..., files=[absolute paths])` |
 | Long research | `ian_ask(..., tools=["deep_research"])` → `ian_job(job_id)` |
 | Recent IAN threads | `ian_context()` |
 | Who is healthy / fast | `ian_providers()` |

@@ -19,7 +19,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from ian.domain.errors import CapabilityUnsupported, NeedsUser, ProtocolDrift, UpstreamError
+from ian.domain.errors import (
+    CapabilityUnsupported,
+    NeedsUser,
+    ProtocolDrift,
+    QuotaExhausted,
+    UpstreamError,
+)
 from ian.domain.models import (
     Artifact,
     AskRequest,
@@ -76,6 +82,25 @@ INFO = ProviderInfo(
 HEADERS = {"Origin": BASE, "Referer": f"{BASE}/", "Accept": "application/json"}
 REGISTER_TIMEOUT_S = 45
 ANSWER_TIMEOUT_S = 300
+# Polling politely: measured 2026-11-06, ~1 GET/s while waiting led to HTTP 429 on
+# /backend-api/conversation* after a few image runs in a row.
+REGISTER_POLL_S = 2.0
+ANSWER_POLL_S = (2.0, 4.0)  # first 30 s, then
+MAX_BACKOFF_S = 30.0
+
+
+def _rate_limited(r: Any) -> QuotaExhausted:
+    retry = r.headers.get("retry-after") or ""
+    return QuotaExhausted("ChatGPT is rate-limiting this account (HTTP 429).",
+                          reset_hint=f"retry after {retry}s" if retry.isdigit() else "",
+                          hint="Wait a few minutes before sending more; IAN already backed "
+                               "off. Use another provider meanwhile.", provider=INFO.id)
+
+
+def _backoff(exc: QuotaExhausted, attempt: int) -> float:
+    hinted = exc.reset_hint.removeprefix("retry after ").removesuffix("s")
+    base = float(hinted) if hinted.isdigit() else 2.0 * 2 ** attempt
+    return min(MAX_BACKOFF_S, base)
 DEEP_RESEARCH_TIMEOUT_S = 45 * 60
 
 
@@ -104,6 +129,8 @@ class ChatGPTAdapter:
     async def _get_json(self, s: WebSession, path: str, auth: dict[str, str],
                         **params: Any) -> Any:
         r = await s.request("GET", BASE + path, headers=auth, params=params or None)
+        if r.status_code == 429:
+            raise _rate_limited(r)
         if r.status_code != 200:
             raise UpstreamError(f"ChatGPT GET {path.split('?')[0]} returned {r.status_code}",
                                 provider=INFO.id)
@@ -311,26 +338,37 @@ class ChatGPTAdapter:
         the known thread, the page URL once it holds a real id (GPT/project chats are not
         in the general list), and recently updated items of the general list."""
         deadline = time.monotonic() + REGISTER_TIMEOUT_S
+        limited: QuotaExhausted | None = None
+        attempt = 0
         while time.monotonic() < deadline:
-            await asyncio.sleep(1.2)
+            await asyncio.sleep(REGISTER_POLL_S)
             candidates: list[str] = [conv_id] if conv_id else []
             path = await page.eval("location.pathname") or ""
             if "/c/" in path:
                 from_url = path.rsplit("/c/", 1)[1].split("/")[0]
                 if p.looks_like_conversation_id(from_url) and from_url not in candidates:
                     candidates.append(from_url)
-            if not conv_id:
-                candidates += [
-                    it["id"] for it in (await self._get_json(
-                        s, "/backend-api/conversations", auth, offset=0, limit=5,
-                        order="updated")).get("items", [])
-                    if before.get(it["id"]) != it.get("update_time")
-                    and it["id"] not in candidates]
-            for cid in candidates:
-                r = await s.request("GET", f"{BASE}/backend-api/conversation/{cid}",
-                                    headers=auth)
-                if r.status_code == 200 and p.turn_after(r.json(), prompt, known).user_id:
-                    return cid
+            try:
+                if not conv_id and len(candidates) == 0:  # list only without a URL id
+                    candidates += [
+                        it["id"] for it in (await self._get_json(
+                            s, "/backend-api/conversations", auth, offset=0, limit=5,
+                            order="updated")).get("items", [])
+                        if before.get(it["id"]) != it.get("update_time")
+                        and it["id"] not in candidates]
+                for cid in candidates:
+                    conv = await self._get_json(s, f"/backend-api/conversation/{cid}", auth)
+                    if p.turn_after(conv, prompt, known).user_id:
+                        return cid
+                limited, attempt = None, 0
+            except QuotaExhausted as exc:
+                limited = exc
+                await asyncio.sleep(_backoff(exc, attempt))
+                attempt += 1
+            except UpstreamError:
+                continue  # e.g. 404 while the new thread is being created
+        if limited is not None:
+            raise limited
         raise UpstreamError("ChatGPT did not register the message.", provider=INFO.id,
                             hint="Nothing was retried (a blind retry could duplicate the "
                                  "prompt). Try again; check chatgpt.com if it persists.")
@@ -338,14 +376,27 @@ class ChatGPTAdapter:
     async def _wait_answer(self, s: WebSession, auth: dict[str, str], conv_id: str,
                            prompt: str, known: set[str],
                            timeout: float = ANSWER_TIMEOUT_S) -> p.Turn:
-        deadline = time.monotonic() + timeout
+        start = time.monotonic()
+        deadline = start + timeout
         turn = p.Turn()
+        limited: QuotaExhausted | None = None
+        attempt = 0
         while time.monotonic() < deadline:
-            conv = await self._get_json(s, f"/backend-api/conversation/{conv_id}", auth)
+            try:
+                conv = await self._get_json(s, f"/backend-api/conversation/{conv_id}", auth)
+                limited, attempt = None, 0
+            except QuotaExhausted as exc:
+                limited = exc
+                await asyncio.sleep(_backoff(exc, attempt))
+                attempt += 1
+                continue
             turn = p.turn_after(conv, prompt, known)
             if turn.complete:
                 return turn
-            await asyncio.sleep(1.5)
+            fast, slow = ANSWER_POLL_S
+            await asyncio.sleep(fast if time.monotonic() - start < 30 else slow)
+        if limited is not None:
+            raise limited
         raise UpstreamError(f"ChatGPT did not finish within {timeout:.0f}s "
                             f"(last status: {turn.status}).", provider=INFO.id,
                             hint=f"The answer may still appear at {BASE}/c/{conv_id}.")
