@@ -112,6 +112,31 @@ def providers() -> None:
 
 
 @app.command()
+def catalog(provider: str, account: str = "default",
+            as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
+    """Live catalog: models, reasoning levels, tools, assistants, projects."""
+    from dataclasses import asdict
+
+    c = _run(_svc().catalog(provider, account))
+    if as_json:
+        typer.echo(json.dumps(asdict(c), ensure_ascii=False, indent=1))
+        return
+    typer.secho(f"{c.provider}  plan={c.plan}  default={c.default_model}  via={c.via}",
+                bold=True)
+    for m in c.models:
+        extra = "  ".join(x for x in (f"reasoning={','.join(m.reasoning)}" if m.reasoning
+                                      else "", f"tools={','.join(m.tools)}" if m.tools else "",
+                                      m.notes) if x)
+        typer.echo(f"  {m.id:34} {m.label:22} {extra}")
+    for a in c.assistants:
+        typer.echo(f"  [{a.kind}] {a.name}  ({a.id})")
+    for x in c.projects:
+        typer.echo(f"  [project] {x.name}  ({x.id})")
+    for n in c.notes:
+        typer.secho(f"  note: {n}", fg="bright_black")
+
+
+@app.command()
 def ask(
     provider: str,
     prompt: str,

@@ -17,8 +17,10 @@ from ian.domain.models import (
     Capability,
     CapabilitySpec,
     CapabilityStatus,
+    Catalog,
     Conversation,
     Credentials,
+    ModelOption,
     ProviderInfo,
     Rung,
 )
@@ -63,6 +65,32 @@ class GeminiAdapter:
         async with GoogleWebSession(creds, INFO.name, LOGIN_HINT) as s:
             await s.page_tokens(APP_URL, force=True)
         return "authenticated over HTTP (app tokens present)"
+
+    async def catalog(self, creds: Credentials) -> Catalog:
+        async with GoogleWebSession(creds, INFO.name, LOGIN_HINT) as s:
+            tokens = await s.page_tokens(APP_URL)
+            params = {"rpcids": p.RPC_USER_STATUS, "source-path": "/app",
+                      "bl": tokens.get("bl", ""), "f.sid": tokens.get("sid", ""),
+                      "hl": self.language, "_reqid": str(random.randint(100000, 999999)),
+                      "rt": "c"}
+            r = await s.request("POST", BASE + p.BATCH_PATH, params=params,
+                                data=p.build_batch_form(p.RPC_USER_STATUS, "[]", tokens["at"]),
+                                headers={"Origin": BASE, "Referer": BASE + "/",
+                                         "X-Same-Domain": "1",
+                                         "Content-Type":
+                                         "application/x-www-form-urlencoded;charset=utf-8"})
+        body = p.parse_batch(r.text, p.RPC_USER_STATUS) if r.status_code == 200 else None
+        if body is None:
+            return Catalog(provider=INFO.id, via="http", notes=[
+                f"model list RPC unavailable (HTTP {r.status_code}); default model only"])
+        plan, models = p.parse_user_status(body)
+        return Catalog(provider=INFO.id, via="http", plan=plan,
+                       default_model=models[0][0] if models else None,
+                       models=[ModelOption(id=i, label=lbl, notes=d) for i, lbl, d in models],
+                       tools=["image_generation"],
+                       notes=["plan inferred from account flags (gemini_webapi mapping)",
+                              "default_model = first listed (not confirmed as default)",
+                              "model selection pending (step 3)"])
 
     async def ask(self, request: AskRequest, creds: Credentials,
                   conversation: Conversation | None) -> tuple[AskResult, dict[str, Any]]:

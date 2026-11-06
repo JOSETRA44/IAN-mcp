@@ -13,7 +13,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from ian.application.policies import Recovery, next_recovery
-from ian.application.ports import ConversationRepo, CredentialVault, SessionMinter
+from ian.application.ports import (
+    CatalogAdapter,
+    ConversationRepo,
+    CredentialVault,
+    SessionMinter,
+)
 from ian.application.registry import ProviderRegistry
 from ian.domain.errors import (
     CapabilityUnsupported,
@@ -27,6 +32,7 @@ from ian.domain.models import (
     AskRequest,
     AskResult,
     Capability,
+    Catalog,
     Conversation,
     Credentials,
     ProviderInfo,
@@ -79,6 +85,19 @@ class IanService:
         status["minted_by"] = creds.minted_by
         status["owner"] = creds.owner
         return status
+
+    async def catalog(self, provider: str, account: str = "default") -> Catalog:
+        """What this account can use right now (models, reasoning, tools, assistants...)."""
+        adapter = self.registry.get(provider)
+        if not isinstance(adapter, CatalogAdapter):
+            raise CapabilityUnsupported(f"{adapter.info.name} has no live catalog yet.",
+                                        provider=provider)
+        async with (self._locks[(provider, account)], self.vault.lock(provider, account)):
+            creds = self._creds(adapter.info, account)
+            try:
+                return await adapter.catalog(creds)
+            finally:
+                self.vault.save(creds)
 
     def list_conversations(self, provider: str | None = None, limit: int = 20):
         return self.conversations.list(provider, limit)

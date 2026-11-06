@@ -26,6 +26,7 @@ from ian.domain.models import (
     Capability,
     CapabilitySpec,
     CapabilityStatus,
+    Catalog,
     Conversation,
     Credentials,
     ProviderInfo,
@@ -97,6 +98,25 @@ class ChatGPTAdapter:
             auth = await self._auth(s)
             await self._get_json(s, "/backend-api/me", auth)
         return "authenticated over HTTP (sending uses a short-lived browser)"
+
+    async def catalog(self, creds: Credentials) -> Catalog:
+        async with self._http(creds) as s:
+            auth = await self._auth(s)
+            default, models = p.parse_models(await self._get_json(s, "/backend-api/models",
+                                                                  auth))
+            gpts = p.parse_gizmos((await self._get_json(
+                s, "/backend-api/gizmos/bootstrap", auth)).get("gizmos", []), "gpt")
+            projects = p.parse_gizmos((await self._get_json(
+                s, "/backend-api/gizmos/snorlax/sidebar", auth)).get("items", []), "project")
+            accounts = (await self._get_json(s, "/backend-api/accounts/check/v4-2023-04-27",
+                                             auth)).get("accounts", {})
+        acct = next(iter(accounts.values()), {}) if isinstance(accounts, dict) else {}
+        plan = (acct.get("account") or {}).get("plan_type")
+        tools = sorted({t for m in models for t in m.tools})
+        return Catalog(provider=INFO.id, via="http", plan=plan, default_model=default,
+                       models=models, tools=tools, assistants=gpts, projects=projects,
+                       notes=["model: verified via ?model=<id>; reasoning/tools selection "
+                              "pending (step 3)"])
 
     async def ask(self, request: AskRequest, creds: Credentials,
                   conversation: Conversation | None) -> tuple[AskResult, dict[str, Any]]:

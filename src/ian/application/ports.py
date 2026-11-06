@@ -10,7 +10,14 @@ from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager
 from typing import Any, Protocol, runtime_checkable
 
-from ian.domain.models import AskRequest, AskResult, Conversation, Credentials, ProviderInfo
+from ian.domain.models import (
+    AskRequest,
+    AskResult,
+    Catalog,
+    Conversation,
+    Credentials,
+    ProviderInfo,
+)
 
 
 @runtime_checkable
@@ -33,6 +40,13 @@ class ProviderAdapter(Protocol):
     async def check_session(self, creds: Credentials) -> str:
         """Cheap authenticated probe. Returns a short human-readable status or raises."""
         ...
+
+
+@runtime_checkable
+class CatalogAdapter(Protocol):
+    """Optional: live discovery of models, reasoning levels, tools, assistants, projects."""
+
+    async def catalog(self, creds: Credentials) -> Catalog: ...
 
 
 class StreamingAdapter(ProviderAdapter, Protocol):

@@ -20,8 +20,10 @@ from ian.domain.models import (
     Capability,
     CapabilitySpec,
     CapabilityStatus,
+    Catalog,
     Conversation,
     Credentials,
+    NamedItem,
     ProviderInfo,
     Rung,
 )
@@ -85,6 +87,35 @@ class ClaudeWebAdapter:
 
         await self._run(creds, step)
         return f"authenticated over {used[-1]} (organization resolved)"
+
+    async def catalog(self, creds: Credentials) -> Catalog:
+        async def step(t: Transport) -> Catalog:
+            org = await self._org(t)
+            r = await t.request("GET", f"{p.BASE}/api/bootstrap")
+            self._raise_for_response(r)
+            plan, models, tools = p.parse_bootstrap(r.json())
+            projects: list[NamedItem] = []
+            r = await t.request("GET", f"{p.BASE}/api/organizations/{org}/projects",
+                                params={"limit": 50})
+            if r.status_code == 200:
+                projects = [NamedItem(x.get("uuid", ""), x.get("name", ""), "project")
+                            for x in r.json() if isinstance(x, dict)]
+            styles: list[NamedItem] = []
+            r = await t.request("GET", f"{p.BASE}/api/organizations/{org}/list_styles")
+            if r.status_code == 200:
+                data = r.json()
+                for group in ("defaultStyles", "customStyles"):
+                    styles += [NamedItem(x.get("key") or x.get("uuid") or "",
+                                         x.get("name", ""), "style")
+                               for x in data.get(group) or [] if isinstance(x, dict)]
+            via = "page" if isinstance(t, PageTransport) else "http"
+            return Catalog(provider=INFO.id, via=via, plan=plan,
+                           default_model=models[0].id if models else None, models=models,
+                           tools=tools, assistants=styles, projects=projects,
+                           notes=["default_model = first listed (not confirmed as default)",
+                                  "model/reasoning selection pending (step 3)"])
+
+        return await self._run(creds, step)
 
     async def ask(self, request: AskRequest, creds: Credentials,
                   conversation: Conversation | None) -> tuple[AskResult, dict[str, Any]]:

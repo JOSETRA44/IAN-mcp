@@ -18,6 +18,8 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+from ian.domain.models import ModelOption
+
 BASE = "https://claude.ai"
 ROOT_PARENT = "00000000-0000-4000-8000-000000000000"
 
@@ -91,3 +93,26 @@ def error_from_json(body: str) -> tuple[str | None, str, dict[str, Any]]:
     except (json.JSONDecodeError, TypeError):
         pass
     return err.get("type"), message, details
+
+
+def parse_bootstrap(data: dict[str, Any]) -> tuple[str | None, list[ModelOption], list[str]]:
+    """(plan tier, models, account tools) from GET /api/bootstrap (observed 2026-11-05)."""
+    memberships = (data.get("account") or {}).get("memberships") or [{}]
+    org = memberships[0].get("organization") or {}
+    settings = (data.get("account") or {}).get("settings") or {}
+    models: list[ModelOption] = []
+    for m in org.get("claude_ai_bootstrap_models_config") or []:
+        if m.get("inactive"):
+            continue
+        caps = m.get("capabilities") or {}
+        # What the completion request takes is `paprika_mode`; "off" = no extended thinking.
+        modes = m.get("paprika_modes") or []
+        reasoning = ("off", *modes) if modes else ()
+        tools = tuple(t for t, ok in (("web_search", caps.get("web_search", True)),
+                                      ("files", caps.get("mm_pdf", True))) if ok)
+        notes = "; ".join(x for x in ("more-models menu" if m.get("overflow") else "",
+                                      m.get("notice_text") or "") if x)
+        models.append(ModelOption(id=m["model"], label=m.get("name") or m["model"],
+                                  reasoning=reasoning, tools=tools, notes=notes))
+    tools = [t for t, on in (("web_search", settings.get("enabled_web_search")),) if on]
+    return org.get("rate_limit_tier"), models, tools

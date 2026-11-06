@@ -12,6 +12,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from ian.domain.models import ModelOption, NamedItem
+
 POINTER_SCHEMES = ("sediment://", "file-service://")
 
 
@@ -97,4 +99,47 @@ def turn_after(conv: dict[str, Any], prompt: str, known_user_ids: set[str]) -> T
     out.complete = (len(chain) > start + 1 and is_final_reply(leaf)
                     and leaf.get("status") == "finished_successfully"
                     and (leaf.get("metadata") or {}).get("is_complete", True) is not False)
+    return out
+
+
+# ---- catalog (GET /backend-api/models, gizmos, projects) ------------------------------
+
+TOOL_NAMES = {"search": "web_search", "image_gen_tool_enabled": "image_generation",
+              "canvas": "canvas"}
+
+
+def parse_models(data: dict[str, Any]) -> tuple[str | None, list[ModelOption]]:
+    out: list[ModelOption] = []
+    for m in data.get("models") or []:
+        if "hidden" in (m.get("tags") or []):
+            continue
+        efforts = tuple(e.get("thinking_effort") for e in m.get("thinking_efforts") or []
+                        if e.get("thinking_effort"))
+        tools = tuple(dict.fromkeys(TOOL_NAMES[t] for t in m.get("enabled_tools") or []
+                                    if t in TOOL_NAMES))
+        notes = {"research": "deep research", "auto": "auto reasoning",
+                 "reasoning": "reasoning model", "none": ""}.get(m.get("reasoning_type") or "", "")
+        out.append(ModelOption(id=m["slug"], label=m.get("title") or m["slug"],
+                               reasoning=efforts, tools=tools, notes=notes))
+    return data.get("default_model_slug"), out
+
+
+def find_gizmo(obj: Any, depth: int = 0) -> tuple[str, str] | None:
+    """First nested {"id", "display": {"name"}} — the GPT/project record."""
+    if depth > 6:
+        return None
+    if isinstance(obj, dict):
+        if isinstance(obj.get("id"), str) and isinstance(obj.get("display"), dict):
+            return obj["id"], obj["display"].get("name") or obj["id"]
+        for v in obj.values():
+            if (hit := find_gizmo(v, depth + 1)):
+                return hit
+    return None
+
+
+def parse_gizmos(items: list[Any], kind: str) -> list[NamedItem]:
+    out = []
+    for it in items or []:
+        if (hit := find_gizmo(it)):
+            out.append(NamedItem(id=hit[0], name=hit[1], kind=kind))
     return out

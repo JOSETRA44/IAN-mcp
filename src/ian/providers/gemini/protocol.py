@@ -146,3 +146,47 @@ def _image_urls(cand: Any) -> list[str]:
         if isinstance(url, str) and url.startswith("http"):
             urls.append(url)
     return urls
+
+
+# ---- batchexecute RPCs (catalog, quota, gems, ...) -----------------------------------
+
+BATCH_PATH = "/_/BardChatUi/data/batchexecute"
+RPC_USER_STATUS = "otAQ7b"  # body[15] models, [16] tier flags, [17] capability flags
+
+
+def build_batch_form(rpcid: str, payload: str, at_token: str) -> dict[str, str]:
+    return {"f.req": json.dumps([[[rpcid, payload, None, "generic"]]]), "at": at_token}
+
+
+def parse_batch(raw: str, rpcid: str) -> Any:
+    """Decoded body of the first `wrb.fr` part answering `rpcid`, or None."""
+    for frame in iter_frames(raw):
+        for part in frame:
+            if isinstance(part, list) and _at(part, 0) == "wrb.fr" and _at(part, 1) == rpcid \
+                    and isinstance(_at(part, 2), str):
+                try:
+                    return json.loads(part[2])
+                except json.JSONDecodeError:
+                    return None
+    return None
+
+
+def parse_user_status(body: Any) -> tuple[str, list[tuple[str, str, str]]]:
+    """(plan, [(model_id, label, description)]). Plan mapping from account flags follows
+    the public gemini_webapi knowledge (115 → plus, 8/19/16/106 → pro, else free)."""
+    tiers = _at(body, 16) or []
+    caps = _at(body, 17) or []
+    if 115 in caps:
+        plan = "plus"
+    elif 16 in tiers or 106 in caps or 8 in tiers or 19 in caps:
+        plan = "pro"
+    else:
+        plan = "free"
+    models = []
+    for m in _at(body, 15) or []:
+        if not isinstance(m, list) or not _at(m, 0):
+            continue
+        label = _at(m, 11) or _at(m, 19) or _at(m, 1) or _at(m, 0)
+        desc = _at(m, 12) or _at(m, 2) or ""
+        models.append((str(_at(m, 0)), str(label), str(desc)))
+    return plan, models

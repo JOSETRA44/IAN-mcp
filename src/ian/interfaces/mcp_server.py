@@ -138,6 +138,30 @@ async def ian_providers(
     return {"providers": rows}
 
 
+@mcp.tool(annotations=ToolAnnotations(title="What a web AI can do", read_only_hint=True,
+                                      open_world_hint=True))
+@_tool_errors
+async def ian_catalog(
+    provider: Annotated[str, Field(description="Provider id from ian_providers.")],
+    account: str = "default",
+) -> dict[str, Any]:
+    """Live catalog of one web AI for the user's account: available models (with the
+    reasoning levels and tools each accepts), default model, plan, custom assistants
+    (GPTs, Gems, styles) and projects. Use it to pick `model`/options for ian_ask."""
+    c = await service().catalog(provider, account)
+    return {
+        "provider": c.provider, "plan": c.plan, "default_model": c.default_model,
+        "models": [{"id": m.id, "label": m.label,
+                    **({"reasoning": list(m.reasoning)} if m.reasoning else {}),
+                    **({"tools": list(m.tools)} if m.tools else {}),
+                    **({"notes": m.notes} if m.notes else {})} for m in c.models],
+        "tools": c.tools,
+        "assistants": [{"id": a.id, "name": a.name, "kind": a.kind} for a in c.assistants],
+        "projects": [{"id": x.id, "name": x.name} for x in c.projects],
+        "notes": c.notes,
+    }
+
+
 @mcp.tool(annotations=ToolAnnotations(title="Recent conversations", read_only_hint=True,
                                       open_world_hint=False))
 @_tool_errors

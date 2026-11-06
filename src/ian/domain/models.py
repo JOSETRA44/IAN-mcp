@@ -155,3 +155,38 @@ class Conversation:
     created_at: datetime
     updated_at: datetime
     turns: int = 0
+
+
+# ---- live catalog: what an account can actually use right now -----------------------
+
+
+@dataclass(frozen=True, slots=True)
+class ModelOption:
+    id: str  # what to pass as `model`
+    label: str
+    reasoning: tuple[str, ...] = ()  # accepted `reasoning` values for this model
+    tools: tuple[str, ...] = ()  # tools the service enables for this model
+    available: bool = True
+    notes: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class NamedItem:
+    """A custom assistant (GPT, Gem, style) or a project the account owns or pinned."""
+
+    id: str
+    name: str
+    kind: str
+
+
+@dataclass(slots=True)
+class Catalog:
+    provider: str
+    via: str  # "http" | "page" — how the catalog was read
+    plan: str | None = None
+    default_model: str | None = None
+    models: list[ModelOption] = field(default_factory=list)
+    tools: list[str] = field(default_factory=list)
+    assistants: list[NamedItem] = field(default_factory=list)
+    projects: list[NamedItem] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
