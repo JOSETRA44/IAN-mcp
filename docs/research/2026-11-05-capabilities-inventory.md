@@ -1,0 +1,52 @@
+# Capability inventory — Gemini, ChatGPT, Claude.ai (2026-11-05)
+
+Goal: give CLI/MCP agents each web app's real capabilities, not only chat.
+Legend: **D** = demonstrated live on the user's accounts · **C** = seen in client code /
+reference implementations, not yet exercised · **?** = hypothesis.
+
+## ChatGPT (plan: plus)
+| Capability | How the web app exposes it | Status |
+|---|---|---|
+| Model catalog | `GET /backend-api/models`: 19 visible slugs (gpt-6, gpt-6-thinking/instant/mini, gpt-5-6-*, *-sol/luna/terra/astra-wm, `research`), categories, default `gpt-6` | **D** (HTTP) |
+| Choose model | URL `?model=<slug>` read by the client; reply metadata `model_slug` confirms | **D** (gpt-6-thinking) |
+| Reasoning effort | per model `thinking_efforts` (standard / extended / …), `configurable_thinking_effort`; UI shows an effort button ("Medium") | catalog **D**, selection ? (no URL param found; UI control) |
+| Tools per model | `enabled_tools`: search, canvas, image_gen_tool_enabled, tools/tools2 | **D** (HTTP) |
+| Web search | tool `search`; `?hints=search` did **not** force it | ? |
+| Deep research | model slug `research` | **C** |
+| Image generation + download | `image_asset_pointer` → `/backend-api/files/download/{id}` | **D** |
+| Image/file input | attach via the site UI; accepted MIME list in `product_features.attachments` | **D** (image) |
+| Custom GPTs | `/backend-api/gizmos/bootstrap` (3 pinned); chat at `/g/<gizmo_id>` | list **D**, chat **C** |
+| Projects | `/backend-api/gizmos/snorlax/sidebar` | list **D** |
+| Account features | `/backend-api/accounts/check/…`: 65 flags (canvas, code_interpreter, search_tool, image_gen…) | **D** |
+| History read | `/backend-api/conversations`, `/conversation/{id}` | **D** |
+| Memory side effect | normal chats can write to memory (`recipient=bio`) | **D** |
+Send path: the site's own UI in an ephemeral browser (security controls not forged).
+The send request is issued from a worker, so it is not visible on the page's CDP Network;
+results are verified from the conversation JSON instead.
+
+## Claude.ai
+| Capability | Status |
+|---|---|
+| Chat + continuation over HTTP | **D** — but only while Cloudflare accepts the client |
+| Cloudflare | **D**: ~1–2 h after login every API call returned `403 cf-mitigated: challenge` ("Just a moment…"). Reusing a browser's `cf_clearance` in the HTTP client would be bypassing the protection → not done. Legitimate fallback: perform the same API calls *from inside the real page* (in-page fetch, `page` rung). |
+| Models, extended thinking, web search, research, projects, styles, files, artifacts | **C** (completion body fields `model`, `tools`, …; `/projects`, `/list_styles`) — inventory blocked by the challenge until the page transport exists |
+
+## Gemini
+| Capability | Status |
+|---|---|
+| Chat + continuation over HTTP | **D** |
+| Session recovery via `mint` (headless relaunch of the dedicated profile) | **D** (2026-11-05: signed-out session → mint → answer, 12.3 s) |
+| Model catalog | RPC `otAQ7b` (GET_USER_STATUS) `body[15]` models, `[16]`/`[17]` tier/capability flags — **C**; live call attempt returned 405 (request shape) |
+| Choose model | header `x-goog-ext-525001261-jspb` with per-account model id + capacity — **C** |
+| Image gen (+2K download RPC `c8o8Fe`), Veo video, deep research (tasks `Jba3ib`…), Gems (`CNgdBe`…), memories, file upload (content-push), quota (`qpEbW`/`aPya6c`) | **C** (gemini_webapi, AGPL — knowledge only) |
+
+## Incidents (and fixes) found while inventorying
+1. **Gemini session died ~1 h after a successful soak probe** (fresh 01:53, 02:57 → signed-out
+   03:03). Cause not demonstrated (candidates: an HTTP RotateCookies, the state migration).
+   Recovery did *not* trigger because a cached-token request got service error **1096**,
+   classified as a generic error. Fix: 1096 → drop tokens, `SessionStale` → policy → mint.
+   Verified live.
+2. **Ad-hoc diagnostic scripts must go through `IanService`** (lock + save): calling a
+   session object directly can rotate cookies and discard the new value.
+3. **ChatGPT concurrent use**: the user's own chats appear in the same list while IAN runs;
+   registration matches the prompt text, never "the latest conversation".

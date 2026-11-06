@@ -27,6 +27,9 @@ ERR_MODEL_INCONSISTENT = 1050
 ERR_MODEL_HEADER_INVALID = 1052
 ERR_BAD_TURN = 1053  # e.g. a turn counter that does not match the conversation
 ERR_IP_BLOCKED = 1060
+# Observed 2026-11-05 on a session whose /app page had become signed out, while the request
+# still carried cached `at`/`bl` tokens. Treated as a session failure, not a generic error.
+ERR_SESSION_REJECTED = 1096
 
 GENERATE_PATH = "/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate"
 

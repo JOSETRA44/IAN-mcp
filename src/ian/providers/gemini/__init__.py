@@ -84,6 +84,12 @@ class GeminiAdapter:
                 raise UpstreamError(f"Gemini returned HTTP {r.status_code}", provider=INFO.id)
 
         reply = p.parse_reply(r.text, previous)
+        if reply.error_code == p.ERR_SESSION_REJECTED:
+            # Cached page tokens may outlive the session: drop them so the recovery policy
+            # re-checks the app page (-> NeedsMint if signed out) instead of failing here.
+            for k in ("at", "bl", "sid"):
+                creds.tokens.pop(k, None)
+            raise stale(INFO.id, INFO.name, f"service error {p.ERR_SESSION_REJECTED}")
         self._raise_for_code(reply.error_code)
         if not reply.text and not reply.image_urls:
             raise ProtocolDrift(
