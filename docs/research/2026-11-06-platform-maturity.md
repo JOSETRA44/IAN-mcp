@@ -54,7 +54,8 @@ errors, continuity). Problems found in v1 and what changed:
 | Tasks only accumulated | Archive / restore / delete (with confirmation; turn log kept as audit trail); filter box; archived view |
 | Choosing an AI was blind | Provider selects show measured p50 or "caído/degradado"; composer shows typical time (max p50 of chosen AIs, labelled as such) and warns about AIs with recent failures; default selection skips AIs that are down |
 | Comparing long answers in narrow columns | Columns ⇄ list layout toggle (remembered); word count per answer; copy buttons |
-| Mouse only | `N` new task, `/` filter, `O` observability, `Ctrl/⌘+Enter` run, `Enter` continue, `Esc` closes dialogs |
+| Mouse only | `Ctrl/⌘+K` command menu, `N` new task, `/` filter, `O` observability, `Ctrl/⌘+Enter` run, `Enter` continue, `Esc` closes dialogs |
+| Comparing meant reading cards side by side | Comparison table per task (reported model, duration, words, tools, status, verdict); click a row to jump to the answer |
 | Sidebar provider pills said only "logged in" | Provider list with health dot and p50, linked to Observabilidad |
 
 Visual language stays the one from `styles.txt` (glass surfaces, mono labels, black
@@ -127,26 +128,46 @@ Pilot results: see §6.
 
 ## 5. Gaps and architecture problems (prioritised)
 
-1. **Work dies with the process that started it.** Tasks and background jobs run inside the
-   `ian mcp` / `ian ui` process; closing it interrupts them (detected and shown as
-   `interrumpida`, retry is one click, but the work is lost). The daemon from the original
-   plan would fix this and also make the per-account lock a single owner. Highest-value
-   structural change.
-2. **Polling.** The UI polls every 2.5 s while something runs; SSE from the turn log would
-   be lighter and instant. Fine at current scale.
-3. **Retention.** The turn log grows without bound (it is the audit trail; small rows).
-   The answer cache now purges entries older than 7 days. A `ian metrics --prune` policy
-   is pending a decision on how long audit data should be kept.
-4. **Quality signal is sparse.** Verdicts come from people marking results in the UI.
-   Agents can now record which answer they used with `ian_task(action="judge",
-   verdict="preferred")` (weaker but more frequent signal; same table). Separating human
-   from agent verdicts in the metrics is pending if both become common.
-5. **Provider gaps (unchanged, documented earlier):** Gemini history RPC, ChatGPT deep
-   research report retrieval, ChatGPT reasoning-effort selection, Claude thinking block.
-6. **Latency floor of ChatGPT sends** (ephemeral browser) is ~20 s p50; acceptable for
-   consultations, visible in metrics so agents can route quick questions elsewhere.
-7. **Trend views** become useful with weeks of data; add a daily roll-up (p50 per provider
-   per day) then, not before.
+Resolved in this iteration:
+1. ~~**Work dies with the process that started it.**~~ Every task action (run, rerun,
+   continue, review, synthesis) and every background ask (deep research) is now stored as a
+   *work order*, and a detached `ian worker` process executes it (Windows: detached
+   process group, breaking away from the parent's job object when allowed; POSIX: new
+   session). Closing the browser, `ian ui` or the agent session no longer loses work.
+   Each worker writes only its own assignment row, so several workers updating one task
+   cannot overwrite each other (before, every update rewrote the whole task, a lost-update
+   race once updates come from several processes). A worker that dies is still detected
+   by its pid → `interrumpida`, for synthesis too. Cancelling a background job ends its
+   worker. Tested end to end with real subprocesses. Chosen over the full daemon from the
+   original plan: same survival guarantee with no long-lived service to install, start or
+   monitor; the per-account cross-process lock already serialises a shared account.
+2. ~~**Retention.**~~ `ian metrics --prune-days N` deletes old turn records but keeps those
+   of tasks that still exist (they are those tasks' audit trail). Nothing is pruned
+   automatically: the user decides how long audit data lives. Answer cache: 7-day purge.
+3. ~~**Stale health.**~~ Three consecutive failures mean `down` only while the last one is
+   recent (2 h); an old streak is `degraded`, since nothing has tested the service since.
+4. ~~**Human vs agent verdicts mixed.**~~ Each verdict records who gave it; the UI table
+   counts only people; `agent_judgements` is reported separately.
+
+Still open:
+5. **Polling.** The UI polls the open task every 2.5 s while it runs. With work in other
+   processes, a push channel would itself have to poll SQLite, so SSE would only move the
+   loop server-side; on loopback the current cost is negligible. Revisit only with remote
+   or multi-user access.
+6. **Provider gaps (documented earlier):** Gemini history RPC, ChatGPT deep-research
+   report retrieval, ChatGPT reasoning-effort selection, Claude thinking block.
+7. **Latency floor of ChatGPT sends** (ephemeral browser) ~20 s p50; visible in metrics and
+   in the selectors, so agents and people can route quick questions elsewhere.
+8. **Trend views** become useful with weeks of data; add a daily roll-up then, not before.
+
+## 5b. Comparison with startup products (what was adopted and why)
+
+| Product pattern | Source | Adopted in IAN | Not adopted (and why) |
+|---|---|---|---|
+| Command menu: every action and page by name, Cmd/Ctrl+K; `/` for search | [Linear](https://linear.app/enablement/guide/navigating-linear) | `Ctrl/⌘+K` menu with actions (new task, observability, workspace switch, archive, review, synthesize) and all tasks; `/` filters tasks; `N`, `O` | — |
+| Compare several outputs in one table with metric and feedback columns; click a row for detail | [LangSmith comparison view](https://docs.langchain.com/langsmith/compare-experiment-results) | Per-task comparison table: approach, provider and **reported** model, duration (fastest marked), words, tools reported, status, verdict; click → scrolls to that answer | Text diff between two outputs: two essays by different AIs share little wording, a diff is noise |
+| Observations table sortable by latency/cost; p95 default; saved views; chart strip above the table | [Langfuse v4](https://langfuse.com/faq/all/explore-observations-in-v4), [Pulse](https://langfuse.com/changelog/2026-07-28-langfuse-pulse.md) | Sortable recent-turns table (time, provider, model, purpose, status, duration); p50 and p95 side by side with sample-size rule | Chart strip and saved views: valuable at thousands of observations; IAN has tens. Added when the data warrants it (§5.8) |
+| Dense, quiet tables; tabular numerals; state dots; keyboard-first | Linear, Langfuse | Throughout (tabular-nums, mono labels, dots for task/turn/health state) | — |
 
 ## 6. Pilot results (Claude Code `-p`, model sonnet, 2026-11-06)
 
