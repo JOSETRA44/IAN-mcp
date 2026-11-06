@@ -53,3 +53,15 @@ Fresh `ian login gemini` in IAN's own dedicated profile (no NotebookLM material)
 - Found and fixed: a DNS timeout surfaced as a raw curl traceback after 120 s → now 15 s
   connect timeout, one retry, typed `UpstreamError` (never `SessionStale`, so no needless mint).
 Not yet measured: session lifetime with HTTP-only upkeep (spike S1, multi-day).
+
+## Claude.ai (2026-11-05)
+- DevTools-launched profile, "Continue with Google": Google sign-in **succeeded** (pwd + 2FA +
+  SetSID, two accounts) through `/gsi/transform`, then **claude.ai** showed *"este navegador no
+  fue verificado"* and never set `sessionKey` (profile cookies + history; user report).
+  → The nlm launch configuration satisfies Google but not claude.ai's own check.
+- Fix: `login_mode="plain"` — a completely normal Chrome on IAN's dedicated profile (no
+  debugging port) while the human signs in (email code); after the window is closed IAN reads
+  the session headless for a few seconds (`read_profile_session`).
+- Result: login `fresh`; CLI new turn + continuation ("GIRASOL" recalled, same conversation,
+  1.4–2.2 s), MCP stdio new + continuation, `ian consult` gemini+claude — all over HTTP with
+  0 Chrome processes.

@@ -27,7 +27,7 @@ from ian.domain.models import (
 from ian.providers._sdk.web import WebSession
 from ian.providers.claude import protocol as p
 
-_E, _U = CapabilityStatus.EXPERIMENTAL, CapabilityStatus.UNSUPPORTED
+_V, _U = CapabilityStatus.VERIFIED, CapabilityStatus.UNSUPPORTED
 
 INFO = ProviderInfo(
     id="claude",
@@ -37,8 +37,8 @@ INFO = ProviderInfo(
     auth_cookies=("sessionKey",),
     login_mode="plain",
     capabilities=(
-        CapabilitySpec(Capability.CHAT, _E, (Rung.HTTP,)),
-        CapabilitySpec(Capability.CONVERSATION, _E, (Rung.HTTP,)),
+        CapabilitySpec(Capability.CHAT, _V, (Rung.HTTP,), "2026-11-05"),
+        CapabilitySpec(Capability.CONVERSATION, _V, (Rung.HTTP,), "2026-11-05"),
         CapabilitySpec(Capability.FILES, _U, notes="upload endpoint: planned"),
         CapabilitySpec(Capability.MODEL_SELECTION, _U, notes="account default model"),
     ),
