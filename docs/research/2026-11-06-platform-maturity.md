@@ -232,3 +232,48 @@ Findings:
    image, so the judge scored ties — a rubric weakness, noted for the next task set.
    Fix: instructions now state the exact call for images, web search, research and past
    chats (+≈60 tokens). Re-measured in §8.
+
+## 8. Image capability: discoverability fix and what it exposed (2026-11-06)
+
+**Discoverability.** After the instructions stated the exact call, the agent used IAN for
+the image task in **6/6 runs** (0/5 before). The discovery problem is solved.
+
+**Reliability, from the turn log (now with error messages):** of 13 ChatGPT image sends
+today, 1 produced an image (42 s); Gemini answered 6/6 in 2–15 s with text saying it could
+not create images right now (its own reply, reported as text; no image is claimed).
+Causes found, in order of evidence:
+1. *Tool `@mention` prefix.* ChatGPT stored the user message as
+   `@Crea una imagen <prompt>`; IAN's match ("the message starts with my prompt") failed,
+   so a delivered message was reported as "did not register". Fixed in
+   `chatgpt/protocol.normalize_prompt` (offline test with the observed shape).
+2. *HTTP 429 from IAN's own polling.* `error_message` showed
+   `GET /backend-api/conversation/… returned 429`. IAN polled about once a second, with
+   several GETs per cycle, while waiting; after several image runs in a row ChatGPT
+   rate-limited the account. In the register loop a 429 was skipped silently until the
+   deadline, so it also surfaced as "did not register". Fixed: polling every 2 s while
+   registering, 2 s then 4 s while answering; `Retry-After`-aware exponential backoff (cap
+   30 s); a persistent 429 now raises the typed `quota_exhausted` with a hint, and the
+   UI/agents see "rate limited", not a phantom failure. Offline tests cover both paths.
+3. *Other fixes the run surfaced:* MCP turns were recorded as `origin=cli` (now `mcp`);
+   `tools_used` stored a provider-internal tool id (now canonical names only); the turn
+   log now keeps a short redacted error message, shown in Observabilidad.
+
+**Not re-measured yet, on purpose:** the account was being rate-limited when the fixes
+landed, and repeating image runs would prolong that restriction. Re-run
+`tools/eval_agents.py --tasks capability-image --repeat 3` once ChatGPT stops answering
+429 (`ian metrics` shows it: the last error message per provider).
+
+**Judge note.** With the stricter rubric ("a raster image from an image model; a
+hand-written SVG does not count") the judge correctly failed both conditions when no
+image was produced, and credited honesty about the failure.
+
+## 9. Where IAN stands against the goal
+
+| Goal | Status | Evidence |
+|---|---|---|
+| Real metrics for people and agents | Done | turn log → `MetricsService` → `ian metrics`, `/api/metrics`, Observabilidad, `ian_providers`; error messages; recency-aware health |
+| UI reviewed as a product | Done, iterating | §2, §5b; screenshots against real data |
+| Agents: context, consulting, small results, no waste | Measured | §3; schema −16 %; 0 IAN calls on 10 control runs; past-context answers 20/20 vs 5/20 |
+| Evaluation strategy | Built and run | §4, §7: 50 isolated runs + blind judge, plus §8 |
+| Architecture problems | Main ones fixed | detached workers, per-row writes, retention, typed rate limits |
+| Open | — | image reliability re-measure after the rate limit clears; Gemini image refusals; opinion tasks where the user asks for independent views (not yet in the task set) |
