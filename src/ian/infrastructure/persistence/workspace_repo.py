@@ -222,6 +222,14 @@ class SqliteWorkspaceRepo:
                              "ORDER BY started_at", (since,)).fetchall()
         return [self._turn(r) for r in rows]
 
+    def prune_turns(self, before: float) -> int:
+        """Delete turns older than `before`, except those of tasks that still exist (they
+        are those tasks' audit trail and go when the task is deleted). Returns the count."""
+        with closing(self._c()) as c, c:
+            cur = c.execute("DELETE FROM turns WHERE started_at < ? AND (task_id IS NULL OR "
+                            "task_id NOT IN (SELECT id FROM tasks))", (before,))
+            return cur.rowcount
+
     def for_task(self, task_id: str) -> list[TurnRecord]:
         return self._turns("task_id", task_id)
 

@@ -43,6 +43,13 @@ def test_failures_cached_tools_and_health():
     assert set(m.models) == {"m1", "m2"} and m.last_error["code"] == "timeout"
 
 
+def test_old_failure_streak_is_degraded_not_down():
+    rows = [_turn(i, status="failed", err="upstream_error") for i in range(3)]  # t≈1000
+    assert MetricsService(_Src(rows), clock=lambda: 1100).providers()[0].health == "down"
+    later = 1000 + 3 * 3600  # nothing tried for 3 h: it may have recovered
+    assert MetricsService(_Src(rows), clock=lambda: later).providers()[0].health == "degraded"
+
+
 def test_unknown_health_without_data():
     assert MetricsService(_Src([]), clock=lambda: 2000).compact() == {}
 

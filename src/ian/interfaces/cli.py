@@ -250,9 +250,21 @@ def jobs(job_id: Annotated[str | None, typer.Argument()] = None) -> None:
 
 @app.command()
 def metrics(hours: Annotated[float, typer.Option(help="Window in hours.")] = 24,
-            as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
+            as_json: Annotated[bool, typer.Option("--json")] = False,
+            prune_days: Annotated[int | None, typer.Option(
+                "--prune-days", help="Delete turn records older than N days (turns of "
+                                     "existing tasks are kept). Nothing is pruned "
+                                     "automatically.")] = None) -> None:
     """Measured latency, success, errors and health per provider/model (from real turns)."""
     from ian.container import metrics as metrics_service
+    from ian.container import workspace_repo
+
+    if prune_days is not None:
+        import time as _time
+
+        n = workspace_repo().prune_turns(_time.time() - max(prune_days, 1) * 86400)
+        typer.echo(f"Pruned {n} turn record(s) older than {max(prune_days, 1)} days.")
+        return
 
     rep = metrics_service().report(hours)
     if as_json:

@@ -5,7 +5,9 @@ Rules that keep the numbers honest:
   counted separately and excluded from latency);
 - percentiles need enough samples: p95 is reported only with n >= 5, otherwise null;
 - health is derived from observed outcomes (consecutive failures, recency), and is
-  "unknown" when there is no data in the window — never a guess.
+  "unknown" when there is no data in the window — never a guess. A failure streak means
+  "down" only while it is recent (DOWN_RECENT_S); an old streak is "degraded", because
+  the service may well have recovered and nothing has tested it since.
 """
 
 from __future__ import annotations
@@ -18,6 +20,9 @@ from typing import Any, Protocol
 from ian.domain.models import TurnRecord
 
 P95_MIN_SAMPLES = 5
+DOWN_STREAK = 3  # consecutive failures that mean "down"…
+DOWN_RECENT_S = 2 * 3600  # …if the last of them is this recent
+DEGRADED_SUCCESS = 0.8
 
 
 class TurnSource(Protocol):
@@ -64,17 +69,20 @@ class ProviderMetrics:
     errors: dict[str, int] = field(default_factory=dict)
     purposes: dict[str, int] = field(default_factory=dict)
     last_ok_at: float | None = None
+    last_attempt_at: float | None = None
     last_error: dict[str, Any] | None = None
     consecutive_failures: int = 0
     health: str = "unknown"  # ok | degraded | down | unknown
 
 
-def _health(m: ProviderMetrics) -> str:
+def _health(m: ProviderMetrics, now: float) -> str:
     if m.done + m.failed == 0:
         return "unknown"
-    if m.consecutive_failures >= 3:
+    recent = m.last_attempt_at is not None and now - m.last_attempt_at <= DOWN_RECENT_S
+    if m.consecutive_failures >= DOWN_STREAK and recent:
         return "down"
-    if m.consecutive_failures >= 1 or (m.success_rate is not None and m.success_rate < 0.8):
+    if m.consecutive_failures >= 1 or (m.success_rate is not None
+                                       and m.success_rate < DEGRADED_SUCCESS):
         return "degraded"
     return "ok"
 
@@ -136,6 +144,8 @@ class MetricsService:
                     m.last_error = {"code": t.error_code, "at": t.started_at}
         finished = sorted((t for t in rows if not t.cached and t.status in ("done", "failed")),
                           key=lambda t: t.started_at)
+        if finished:
+            m.last_attempt_at = finished[-1].finished_at or finished[-1].started_at
         for t in reversed(finished):
             if t.status != "failed":
                 break
@@ -146,7 +156,7 @@ class MetricsService:
         m.models = {k: LatencyStats.of(v) for k, v in sorted(per_model.items())}
         m.tools, m.rungs = dict(tools), dict(rungs)
         m.errors, m.purposes = dict(errors), dict(purposes)
-        m.health = _health(m)
+        m.health = _health(m, self.clock())
         return m
 
     def recent(self, hours: float = 24, limit: int = 40) -> list[dict[str, Any]]:

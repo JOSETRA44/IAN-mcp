@@ -178,3 +178,18 @@ def test_task_work_runs_in_a_detached_worker_and_survives_the_caller(monkeypatch
         for f in (container.service, container.context, container.tasks,
                   container.workspace_repo, container.task_worker):
             f.cache_clear()
+
+
+async def test_prune_keeps_turns_of_existing_tasks(ts):
+    import time as _time
+
+    service, repo = ts
+    ws = service.create_workspace("W")
+    task = service.create_task(ws.id, "T", "b", [AssignmentSpec("fake", "A")])
+    service.run(task.id)
+    await service.wait(task.id, timeout=10)
+    await service.svc.ask(__import__("ian.domain.models", fromlist=["AskRequest"])
+                          .AskRequest("fake", "loose question"))
+    assert len(repo.turns_since(0)) == 2
+    assert repo.prune_turns(_time.time() + 1) == 1  # only the loose one
+    assert [t.task_id for t in repo.turns_since(0)] == [task.id]
