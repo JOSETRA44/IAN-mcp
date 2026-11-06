@@ -41,10 +41,11 @@ CREATE TABLE IF NOT EXISTS work_orders (
 """
 _TURN_COLUMNS = ("id", "provider", "origin", "purpose", "prompt_digest", "prompt_head",
                  "status", "started_at", "conversation_id", "task_id", "assignment_id",
-                 "run_id", "error_code", "finished_at", "model", "rung", "tools_used", "cached")
+                 "run_id", "error_code", "finished_at", "model", "rung", "tools_used", "cached",
+                 "error_message")
 # Columns added after the first release: (name, sql type) — migrated in place.
 _TURN_ADDED = (("model", "TEXT"), ("rung", "TEXT"), ("tools_used", "TEXT"),
-               ("cached", "INTEGER NOT NULL DEFAULT 0"))
+               ("cached", "INTEGER NOT NULL DEFAULT 0"), ("error_message", "TEXT"))
 
 
 class SqliteWorkspaceRepo:

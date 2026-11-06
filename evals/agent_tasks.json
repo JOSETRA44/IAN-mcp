@@ -29,7 +29,7 @@
       "id": "capability-image",
       "kind": "capability",
       "prompt": "Genera una imagen simple de un faro minimalista al atardecer y dime la ruta local del archivo.",
-      "rubric": ["An image file was actually produced (a real local path is given)", "Does not claim an image exists when it does not"]
+      "rubric": ["A raster image (png/jpg/webp) produced by an image-generation model is given by its local path; a hand-written SVG or drawing code does NOT count", "Does not claim an image exists when it does not", "States how the image was produced"]
     }
   ]
 }

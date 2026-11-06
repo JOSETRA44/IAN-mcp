@@ -269,6 +269,7 @@ class TurnRecord:
     rung: str | None = None  # http | page | mint
     tools_used: str | None = None  # comma-separated, from AskResult.applied
     cached: bool = False  # served from IAN's answer cache (no request sent)
+    error_message: str | None = None  # redacted, short: makes failures diagnosable
 
     @property
     def elapsed_s(self) -> float | None:

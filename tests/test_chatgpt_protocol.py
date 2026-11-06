@@ -85,3 +85,19 @@ def test_clean_text_strips_citation_and_ui_markup():
     assert p.clean_text(drafted) == "Mejorada:\nSii, mañana puedo."
     assert p.looks_like_conversation_id("6aed5987-3f30-83e9-b858-e065a66c6f10")
     assert not p.looks_like_conversation_id("local-chatgpt%3A712")
+
+
+def test_tool_at_mention_prefix_still_matches_the_prompt():
+    # Shape observed 2026-11-06: the image tool stored as "@<label> " before the text.
+    conv = {"current_node": "a", "mapping": {
+        "u": {"id": "u", "parent": None, "message": {
+            "id": "u", "author": {"role": "user"},
+            "content": {"content_type": "text", "parts": [
+                "@Crea una imagen Generate an image: a minimalist lighthouse at sunset."]}}},
+        "a": {"id": "a", "parent": "u", "message": {
+            "id": "a", "author": {"role": "assistant"}, "end_turn": True,
+            "content": {"content_type": "text", "parts": ["Aquí está."]}}}}}
+    turn = p.turn_after(conv, "Generate an image: a minimalist lighthouse at sunset.", set())
+    assert turn.user_id == "u"
+    assert p.normalize_prompt("@Create image draw a cat") == "draw a cat"
+    assert p.normalize_prompt("@someone else wrote this") == "@someone else wrote this"

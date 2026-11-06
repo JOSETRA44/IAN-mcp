@@ -627,7 +627,7 @@ async function showObservability() {
         <div class="table-wrap"><table class="trace data sortable" id="recent"><thead><tr><th data-sort="t">Hora</th><th data-sort="s">IA</th><th data-sort="s">Modelo</th><th data-sort="s">Propósito</th><th data-sort="s">Origen</th><th data-sort="s">Estado</th><th class="num" data-sort="n">Duración</th><th>Vía</th><th>Tarea</th></tr></thead>
           <tbody>${rec.map(x => `<tr data-t="${x.started_at}" data-n="${x.elapsed_s ?? -1}"><td title="${new Date(x.started_at * 1000).toLocaleString()}">${new Date(x.started_at * 1000).toLocaleTimeString()}</td>
             <td>${esc(providerName(x.provider))}</td><td>${esc(x.model || "–")}</td><td>${esc(x.purpose)}</td><td>${esc(x.origin)}</td>
-            <td><span class="dot ${x.status}"></span> ${esc(st(x.status))}${x.error_code ? ` · <span class="bad-text">${esc(x.error_code)}</span>` : ""}</td>
+            <td><span class="dot ${x.status}"></span> ${esc(st(x.status))}${x.error_code ? ` · <span class="bad-text" title="${esc(x.error_message || "")}">${esc(x.error_code)}</span>${x.error_message ? `<div class="subtle-2 err-line">${esc(x.error_message)}</div>` : ""}` : ""}</td>
             <td class="num">${x.elapsed_s == null ? "–" : dur(x.elapsed_s)}</td><td>${esc(x.rung || "–")}${x.tools ? " · " + esc(x.tools) : ""}</td>
             <td>${x.task_id ? `<a href="#/t/${esc(x.task_id)}">abrir</a>` : "–"}</td></tr>`).join("")
             || `<tr><td colspan="9" class="empty small">Sin turnos con este filtro.</td></tr>`}</tbody></table></div>

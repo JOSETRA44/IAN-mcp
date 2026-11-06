@@ -79,12 +79,7 @@ ANSWER_TIMEOUT_S = 300
 DEEP_RESEARCH_TIMEOUT_S = 45 * 60
 
 
-# Composer "+" menu entries (labels in the UI languages seen; matched as visible text).
-TOOL_LABELS = {
-    "web_search": ("Busca en la web", "Buscar en la web", "Search the web", "Web search"),
-    "deep_research": ("Investigación profunda", "Deep research"),
-    "image_generation": ("Crea una imagen", "Crear imagen", "Create image", "Create an image"),
-}
+TOOL_LABELS = p.TOOL_LABELS
 PLUS_BUTTON = ("Agregar archivos y más", "Add files and more", "Add photos and files")
 
 

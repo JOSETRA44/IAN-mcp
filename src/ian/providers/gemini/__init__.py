@@ -212,6 +212,8 @@ class GeminiAdapter:
             provider=INFO.id, text=reply.text, conversation_id=f"gemini:{native}",
             url=f"{APP_URL}/{native.removeprefix('c_')}" if native else None,
             artifacts=images)
+        if images:  # image generation is prompt-driven in Gemini: report what came back
+            result.applied["images"] = len(images)
         if labels:
             # Verified 2026-11-05: the response names the model that answered.
             used = [lbl for lbl in labels if lbl in r.text]

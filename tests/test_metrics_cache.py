@@ -1,3 +1,5 @@
+import pytest
+
 from ian.application.metrics import MetricsService, percentile
 from ian.application.registry import ProviderRegistry
 from ian.application.service import IanService
@@ -112,3 +114,26 @@ def test_judgements_count_only_what_people_marked():
     assert m.judgements() == {"p": {"preferred": 1, "unrated": 1}, "q": {"wrong": 1}}
     assert m.judgements(by="agent") == {"q": {"preferred": 1}}
     assert MetricsService(_Src([])).judgements() == {}
+
+
+async def test_turn_log_keeps_canonical_tools_and_error_message(tmp_path, vault):
+    from ian.domain.errors import UpstreamError
+    from ian.domain.models import AskResult
+
+    svc, fake, repo = _svc(tmp_path, vault)
+
+    async def ask_images(request, creds, conversation):
+        return AskResult(provider="fake", text="ok", conversation_id="fake:1",
+                         applied={"images": 1, "tool_calls": ["t2uay3k.sj1i4kz"]}), {}
+    fake.ask = ask_images
+    await svc.ask(AskRequest("fake", "draw", tools=("image_generation",)))
+
+    async def boom(request, creds, conversation):
+        raise UpstreamError("ChatGPT did not register the message.", provider="fake")
+    fake.ask = boom
+    with pytest.raises(UpstreamError):
+        await svc.ask(AskRequest("fake", "again", fresh=True))
+    ok, failed = repo.turns_since(0)
+    assert ok.tools_used == "image_generation"
+    assert failed.error_code == "upstream_error"
+    assert failed.error_message == "ChatGPT did not register the message."

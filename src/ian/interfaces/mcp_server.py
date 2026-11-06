@@ -20,13 +20,18 @@ from pydantic import Field
 
 from ian.container import context, deliberation, jobs, metrics, service, tasks
 from ian.domain.errors import IanError
-from ian.domain.models import AskRequest, Attachment
+from ian.domain.models import AskRequest, Attachment, Trace
 from ian.infrastructure.security.redact import redact
 
 INSTRUCTIONS = """\
 IAN = other AI assistants (Gemini, ChatGPT, Claude.ai…) via the user's logged-in web
 accounts; each call spends the user's web-plan quota. Use it for second opinions, things
-you lack (images, web-grounded answers, another model) or self-contained sub-tasks.
+you lack or self-contained sub-tasks:
+- Real AI images (prefer to drawing SVG by hand): ian_ask(provider="chatgpt", prompt,
+  tools=["image_generation"]); Gemini: just ask for an image in the prompt (no tools).
+  The file is saved locally: artifacts[].path. Check applied.images before claiming one.
+- Web-grounded answers: tools=["web_search"]; long research: tools=["deep_research"].
+- The user's earlier AI chats: ian_context(query).
 - ian_providers shows login + recent health/latency; skip providers that are "down".
 - Continue threads with conversation_id instead of re-sending context.
 - Identical plain questions are answered from a cache (cached_at set); fresh=true resends.
@@ -85,7 +90,8 @@ async def ian_ask(
     fresh: Annotated[bool, Field(description="Bypass IAN's answer cache.")] = False,
     response_format: Literal["concise", "detailed"] = "concise",
 ) -> dict[str, Any]:
-    """Ask a web AI with the user's session; returns its answer and a conversation_id."""
+    """Ask a web AI with the user's session (chat, real image generation, web search,
+    files); returns its answer, saved image paths and a conversation_id."""
     attachments = tuple(Attachment(Path(f)) for f in files or ())
     for a in attachments:
         if not a.path.is_file():
@@ -95,7 +101,7 @@ async def ian_ask(
     request = AskRequest(
         provider=provider, prompt=prompt, account=account, conversation_id=conversation_id,
         files=attachments, model=model, reasoning=reasoning, tools=tuple(tools or ()),
-        assistant=assistant, project=project, fresh=fresh)
+        assistant=assistant, project=project, fresh=fresh, trace=Trace(origin="mcp"))
     if background or "deep_research" in request.tools:
         job = jobs().start(request)
         return {"job_id": job.id, "status": job.status,
@@ -139,12 +145,13 @@ async def ian_consult(
 
         block = context().context_block(context_from, prompt) if context_from else None
         positions = await deliberation().run(providers, prompt, debate=mode == "debate",
-                                             words=max_words, context=block)
+                                             words=max_words, context=block,
+                                             origin="mcp")
         return {"mode": mode, "summary": summarize(positions), "positions": [
             {"provider": p.provider, "conversation_id": p.conversation_id,
              **({"error": p.error} if p.error else {"initial": p.round1}),
              **({"final": p.round2} if p.round2 else {})} for p in positions]}
-    answers = await service().consult(providers, prompt)
+    answers = await service().consult(providers, prompt, origin="mcp")
     return {"answers": [
         {"provider": a.provider, "text": _clip(a.result.text, "concise")[0],
          "conversation_id": a.result.conversation_id} if a.result else

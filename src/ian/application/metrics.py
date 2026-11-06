@@ -141,7 +141,8 @@ class MetricsService:
                 m.failed += 1
                 errors[t.error_code or "unknown"] += 1
                 if not m.last_error or t.started_at >= m.last_error["at"]:
-                    m.last_error = {"code": t.error_code, "at": t.started_at}
+                    m.last_error = {"code": t.error_code, "at": t.started_at,
+                                    **({"message": t.error_message} if t.error_message else {})}
         finished = sorted((t for t in rows if not t.cached and t.status in ("done", "failed")),
                           key=lambda t: t.started_at)
         if finished:
@@ -167,6 +168,7 @@ class MetricsService:
                  "purpose": t.purpose, "status": "cached" if t.cached else t.status,
                  "elapsed_s": None if t.cached or t.elapsed_s is None else round(t.elapsed_s, 1),
                  "rung": t.rung, "tools": t.tools_used, "error_code": t.error_code,
+                 "error_message": t.error_message,
                  "started_at": t.started_at, "task_id": t.task_id} for t in rows]
 
     def report(self, hours: float = 24) -> dict[str, Any]:

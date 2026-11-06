@@ -142,3 +142,5 @@ button.ctx-item { text-align: left; width: 100%; font: inherit; }
   background: rgba(255,255,255,.7); border-radius: 10px; padding: 7px 10px; cursor: pointer;
   color: var(--muted-2); font-size: 12.5px; margin: 0 0 10px; }
 .cmdk kbd { margin-left: auto; }
+
+.err-line { max-width: 360px; white-space: normal; margin-top: 2px; }

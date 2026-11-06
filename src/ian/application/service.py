@@ -162,10 +162,10 @@ class IanService:
                 result, state = await self._with_recovery(adapter, request, creds,
                                                           conversation)
         except IanError as exc:
-            self._turn_finished(record, None, exc.code)
+            self._turn_finished(record, None, exc.code, message=exc.message)
             raise
-        except BaseException:
-            self._turn_finished(record, None, "internal")
+        except BaseException as exc:
+            self._turn_finished(record, None, "internal", message=type(exc).__name__)
             raise
         self._turn_finished(record, result.conversation_id, None, result)
         if key and self.answer_cache is not None:
@@ -181,12 +181,14 @@ class IanService:
                 log.warning("answer observer failed", exc_info=True)
         return result
 
-    async def consult(self, providers: list[str], prompt: str) -> list[ConsultAnswer]:
+    async def consult(self, providers: list[str], prompt: str,
+                      origin: str = "cli") -> list[ConsultAnswer]:
         """Same prompt to several web AIs in parallel — a second (third...) opinion."""
 
         async def one(pid: str) -> ConsultAnswer:
             try:
-                return ConsultAnswer(pid, await self.ask(AskRequest(pid, prompt)), None)
+                return ConsultAnswer(pid, await self.ask(AskRequest(
+                    pid, prompt, trace=Trace(origin=origin))), None)
             except IanError as exc:
                 return ConsultAnswer(pid, None, exc.to_dict())
 
@@ -235,20 +237,29 @@ class IanService:
         return record
 
     def _turn_finished(self, record: TurnRecord | None, conversation_id: str | None,
-                       error_code: str | None, result: AskResult | None = None) -> None:
+                       error_code: str | None, result: AskResult | None = None,
+                       message: str | None = None) -> None:
         if record is None or self.turn_log is None:
             return
         record.status = "failed" if error_code else "done"
         record.error_code = error_code
+        if message:  # diagnosable later; never credentials (redacted), never long
+            from ian.infrastructure.security.redact import redact
+
+            record.error_message = redact(message)[:240]
         record.conversation_id = conversation_id or record.conversation_id
         record.finished_at = time.time()
         if result is not None:  # only what the service itself reported
             model = result.model or result.applied.get("model")
             record.model = model if isinstance(model, str) else None
             record.rung = result.rung.value
-            used = [k for k, v in result.applied.items()
-                    if k in ("web_search", "deep_research", "images", "files") and v]
-            used += [str(n) for n in result.applied.get("tool_calls", []) or []]  # type: ignore[union-attr]
+            # Canonical capability names only (provider-internal tool ids such as
+            # "t2uay3k.sj1i4kz" stay in `applied.tool_calls`, not in metrics).
+            canon = {"web_search": "web_search", "deep_research": "deep_research",
+                     "images": "image_generation", "files": "files"}
+            used = [canon[k] for k, v in result.applied.items() if k in canon and v]
+            if result.artifacts and "image_generation" not in used:
+                used.append("image_generation")
             record.tools_used = ",".join(dict.fromkeys(used)) or None
         self.turn_log.finish(record)
 

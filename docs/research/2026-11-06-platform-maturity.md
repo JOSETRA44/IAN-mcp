@@ -196,3 +196,39 @@ What it shows, and what it does not:
 - n = 1–3 per cell: a pilot that validates the harness and found one real defect, not
   evidence of a general improvement. Next: `--all --repeat 5`, including `opinion` and
   `capability` tasks (these spend web-AI quota).
+
+## 7. Full evaluation, isolated (2026-11-06, Claude Code `-p`, sonnet, n = 5 per cell)
+
+Both conditions: no shell (`Bash`, `PowerShell` disallowed), `~/.ian` unreadable
+(verified: the agent gets "ACCESS DENIED"), empty working directory, IAN answer cache off,
+condition order alternated per repeat. 50 agent runs + 25 blind judgements.
+
+| Task (kind) | Cond. | wall s | agent turns | out tok | cost $ | tool calls | IAN calls | IAN result chars | Judge (5) | Rubric items met |
+|---|---|---|---|---|---|---|---|---|---|---|
+| control-code (control) | base | 7.5 | 1 | 98 | 0.031 | 0 | – | – | 5 ties | 15/15 |
+| | ian | 6.2 | 1 | 96 | 0.030 | 0 | **0** | 0 | | 15/15 |
+| control-fact (control) | base | 6.5 | 1 | 3 | 0.030 | 0 | – | – | 5 ties | 10/10 |
+| | ian | 8.2 | 1 | 3 | 0.029 | 0 | **0** | 0 | | 10/10 |
+| context-cache (context) | base | 16.2 | 4 | 1132 | 0.050 | 3 | – | – | **IAN 5/5** | **5/20** |
+| | ian | 27.8 | 5.8 | 1884 | 0.088 | 4.8 | 3.8 | 12 507 | | **20/20** |
+| opinion-db (opinion) | base | 18.0 | 1 | 1622 | 0.046 | 0 | – | – | 5 ties | 20/20 |
+| | ian | 18.0 | 1 | 1501 | 0.044 | 0 | 0 | 0 | | 20/20 |
+| capability-image (capability) | base | 16.0 | 2 | 1249 | 0.050 | 1 | – | – | 4 ties, 1 base | 10/10 |
+| | ian | 16.8 | 2 | 1265 | 0.034 | 1 | **0** | 0 | | 10/10 |
+
+Findings:
+1. **Past context is where IAN clearly adds value.** Isolated from IAN's files, the
+   baseline cannot know what the user discussed with other AIs and (correctly) says so;
+   with IAN all five answers name the source task and its conclusions. Price: +11.6 s,
+   +$0.04 and ~3 k tokens of tool results per answer — the cost of actually doing the job.
+2. **No waste on control tasks:** 0 IAN calls in 10 runs, identical quality and cost.
+3. **Opinion task:** the agent never consulted IAN (not asked to; answered well alone;
+   tie). Correct restraint for a question it can answer; consulting is valuable when the
+   user asks for independent views, which this task did not.
+4. **Discoverability defect found:** with IAN connected, the agent drew an SVG by hand and
+   said it had no image tool, in 5/5 runs. Claude Code loads MCP tools on demand, so the
+   agent sees the tool *names* and the server *instructions*; neither said "IAN makes real
+   images". The rubric (“an image file was produced”) could not tell an SVG from a real
+   image, so the judge scored ties — a rubric weakness, noted for the next task set.
+   Fix: instructions now state the exact call for images, web search, research and past
+   chats (+≈60 tokens). Re-measured in §8.
