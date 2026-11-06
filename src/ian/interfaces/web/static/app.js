@@ -183,6 +183,16 @@ document.addEventListener("click", e => {
 });
 $("#new-ws").onclick = () => newWorkspace();
 $("#cmdk").onclick = () => openPalette();
+// Mobile: the sidebar becomes a drawer behind ☰ (it used to be hidden with no way back).
+function setNav(open) {
+  document.body.classList.toggle("nav-open", open);
+  $("#nav-toggle").setAttribute("aria-expanded", String(open));
+}
+$("#nav-toggle").onclick = () => setNav(!document.body.classList.contains("nav-open"));
+$("#nav-scrim").onclick = () => setNav(false);
+$("#cmdk-m").onclick = () => openPalette();
+window.addEventListener("hashchange", () => setNav(false));
+document.addEventListener("click", e => { if (e.target.closest(".sidebar [data-ws], .sidebar a")) setNav(false); });
 if (IS_MAC) $("#cmdk kbd").textContent = "⌘K";
 $("#new-task").onclick = () => S.ws ? go("#/") : newWorkspace();
 $("#task-filter").oninput = e => { S.filter = e.target.value; renderSidebar(); };

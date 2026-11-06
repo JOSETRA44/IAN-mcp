@@ -183,6 +183,24 @@ async def flow(d: Driver, url: str) -> list[str]:
     await d.until("location.hash === '#/' && !!document.querySelector('#t-brief')",
                   "N opens a new task")
     passed("N opens the composer")
+
+    # Mobile (390 px): navigation must stay reachable and nothing may scroll sideways.
+    await d.cdp("Emulation.setDeviceMetricsOverride", {"width": 390, "height": 844,
+                                                       "deviceScaleFactor": 2, "mobile": True})
+    task_hash = await d.js("document.querySelector('#task-list a.side-item').getAttribute('href')")
+    await d.cdp("Page.navigate", {"url": url + task_hash})
+    await d.until("!!document.querySelector('.result')", "task on mobile")
+    over = await d.js("document.documentElement.scrollWidth - window.innerWidth")
+    await d.shot("mobile-task")
+    assert over <= 1, f"page scrolls sideways on mobile by {over}px"
+    passed("mobile 390 px: task view without horizontal scroll")
+    await d.click("#nav-toggle")
+    await d.until("document.body.classList.contains('nav-open')", "drawer opens")
+    await d.shot("mobile-drawer")
+    await d.click('.nav-item[data-nav="obs"]')
+    await d.until("location.hash === '#/obs' && !document.body.classList.contains('nav-open')",
+                  "drawer navigates and closes")
+    passed("mobile: ☰ opens the drawer, a section link navigates and closes it")
     return ok
 
 

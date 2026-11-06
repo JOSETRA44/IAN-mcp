@@ -1,5 +1,12 @@
 /* IAN UI — navigation, health, observability, result actions. Same tokens as app.css. */
 
+/* Text contrast to WCAG AA (≥ 4.5:1 on the tinted background; measured 2026-11-06:
+   muted-3 was 2.6:1 and muted-2 3.8:1, both used for small metadata text). */
+:root { --muted-2: #5b6170; --muted-3: #646a79; --ok-text: #146c3f; --warn-text: #8a5a12; }
+.warn-text { color: var(--warn-text) !important; }
+.tag { color: var(--ok-text) !important; }
+.vbtn.useful.on { color: var(--ok-text) !important; }
+
 /* ---- navigation ---- */
 .nav { padding: 0 14px; display: flex; flex-direction: column; gap: 2px; }
 .nav-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px;
@@ -154,3 +161,24 @@ button.ctx-item { text-align: left; width: 100%; font: inherit; }
 .onb-step.done .onb-mark { background: var(--ok); border-color: var(--ok); }
 .onb-step.done strong { color: var(--muted-2); text-decoration: line-through; }
 h1.long { font-size: 26px; line-height: 1.15; }
+
+/* ---- mobile ---- */
+.topbar { display: none; }
+.nav-scrim { display: none; }
+@media (max-width: 900px) {
+  .topbar { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    position: sticky; top: 0; z-index: 20; padding: 10px 14px; background: rgba(247,250,252,.85);
+    backdrop-filter: blur(16px); border-bottom: 1px solid var(--line); }
+  .sidebar { display: flex !important; position: fixed; inset: 0 auto 0 0; width: min(300px, 86vw);
+    z-index: 45; background: #f4f6fd; transform: translateX(-105%); transition: transform .3s var(--ease); }
+  body.nav-open .sidebar { transform: none; box-shadow: 0 20px 60px -10px rgba(0,0,0,.35); }
+  body.nav-open .nav-scrim { display: block; position: fixed; inset: 0; z-index: 44;
+    background: rgba(10,10,10,.25); }
+  .page-head { flex-direction: column; align-items: flex-start; }
+  h1 { font-size: 26px; }
+  .results { grid-template-columns: 1fr !important; }
+  .toolbar .grow { display: none; }
+  .result-foot .vbtn span { display: none; }
+}
+
+@media (max-width: 900px), (pointer: coarse) { kbd { display: none; } }

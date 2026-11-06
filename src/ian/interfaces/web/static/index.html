@@ -41,7 +41,14 @@
       </div>
       <div class="providers" id="providers"></div>
     </aside>
-    <main class="main"><div class="page" id="view"></div></main>
+    <main class="main">
+      <header class="topbar" aria-label="Barra móvil">
+        <button class="icon-btn" id="nav-toggle" aria-label="Abrir menú" aria-expanded="false">☰</button>
+        <span class="wordmark">IAN</span>
+        <button class="icon-btn" id="cmdk-m" aria-label="Buscar o ejecutar">⌕</button>
+      </header>
+      <div class="page" id="view"></div></main>
+    <div class="nav-scrim" id="nav-scrim"></div>
   </div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script src="/static/app.js"></script>

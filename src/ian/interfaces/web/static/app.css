@@ -163,7 +163,7 @@ h2 { font: 600 15px var(--display); margin: 0; }
 
 /* ---- task view ---- */
 .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.results { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); }
+.results { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); }
 .result-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
 .result-head .approach { font: 600 14px var(--display); }
 .badges { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
