@@ -23,6 +23,7 @@ ian = "ian.interfaces.cli:main"
 # Third-party providers register here; IAN discovers them without core changes.
 [project.entry-points."ian.providers"]
 gemini = "ian.providers.gemini:provider"
+chatgpt = "ian.providers.chatgpt:provider"
 claude = "ian.providers.claude:provider"
 fake = "ian.providers.fake:provider"
 

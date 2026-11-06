@@ -143,8 +143,16 @@ async def _launch(url: str, profile: Path, *, headless: bool) -> _Browser:
 
 
 def _signed_in(info: ProviderInfo, cookies: list[dict[str, Any]]) -> bool:
+    """Every required cookie present. A trailing '*' is a prefix match (chunked cookies,
+    e.g. ChatGPT's `__Secure-next-auth.session-token.0/.1`)."""
     names = {c["name"] for c in cookies}
-    return all(n in names for n in info.auth_cookies) if info.auth_cookies else bool(cookies)
+
+    def present(required: str) -> bool:
+        if required.endswith("*"):
+            return any(n.startswith(required[:-1]) for n in names)
+        return required in names
+
+    return all(present(n) for n in info.auth_cookies) if info.auth_cookies else bool(cookies)
 
 
 def _to_creds(info: ProviderInfo, account: str, cookies: list[dict[str, Any]],

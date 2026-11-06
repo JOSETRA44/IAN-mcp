@@ -20,7 +20,8 @@ no API keys; usage counts against your web plan.
 |---|---|---|---|---|---|
 | Gemini | ✅ verified | ✅ verified | 🧪 URLs only | planned | fresh `ian login` + HTTP-only use verified; lifetime soak running |
 | Claude.ai | ✅ verified | ✅ verified | — | planned | `login_mode=plain` (normal browser, session read afterwards); ~1.5–3.7 s/turn |
-| ChatGPT, Grok, MS Copilot | planned (`page` rung) | | | | their web APIs require client-side anti-bot tokens IAN does not forge; only the site's own UI in the user's profile |
+| ChatGPT | ⛔ unsupported | ⛔ | — | — | login + session/read over HTTP work; sending needs PoW + Turnstile + browser telemetry, which IAN does not forge ([evidence](docs/research/2026-11-05-chatgpt-http.md)) |
+| Grok, MS Copilot | not investigated live | | | | reported to need browser-only anti-bot tokens |
 | NotebookLM, DeepSeek, Qwen, Perplexity | planned | | | | evidence in docs/research |
 
 Login: `ian login <provider>` opens a dedicated Chrome profile with the launch configuration
