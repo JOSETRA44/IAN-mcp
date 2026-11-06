@@ -1,0 +1,135 @@
+"""SQLite store for workspaces, tasks, assignments and the turn audit log.
+
+Same database file as conversations/jobs/context, so a task created in the web UI is
+visible to `ian mcp` and the CLI, and vice versa. Running assignments record the process
+id that runs them; one whose process died is reported as `interrupted`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from contextlib import closing
+from dataclasses import asdict
+from pathlib import Path
+
+from ian.domain.models import Assignment, Task, TurnRecord, Workspace
+from ian.infrastructure.persistence.job_store import _pid_alive
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS workspaces (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS tasks (
+  id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, title TEXT NOT NULL, brief TEXT NOT NULL,
+  context_from TEXT NOT NULL, synthesis TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS ix_tasks_ws ON tasks(workspace_id, updated_at);
+CREATE TABLE IF NOT EXISTS assignments (
+  id TEXT PRIMARY KEY, task_id TEXT NOT NULL, position INTEGER NOT NULL, data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS ix_asg_task ON assignments(task_id, position);
+CREATE TABLE IF NOT EXISTS turns (
+  id TEXT PRIMARY KEY, provider TEXT NOT NULL, origin TEXT NOT NULL, purpose TEXT NOT NULL,
+  prompt_digest TEXT NOT NULL, prompt_head TEXT NOT NULL, status TEXT NOT NULL,
+  started_at REAL NOT NULL, conversation_id TEXT, task_id TEXT, assignment_id TEXT,
+  run_id TEXT, error_code TEXT, finished_at REAL);
+CREATE INDEX IF NOT EXISTS ix_turns_task ON turns(task_id, started_at);
+CREATE INDEX IF NOT EXISTS ix_turns_conv ON turns(conversation_id, started_at);
+"""
+_TURN_COLUMNS = ("id", "provider", "origin", "purpose", "prompt_digest", "prompt_head",
+                 "status", "started_at", "conversation_id", "task_id", "assignment_id",
+                 "run_id", "error_code", "finished_at")
+
+
+class SqliteWorkspaceRepo:
+    def __init__(self, db: Path):
+        self.db = db
+        with closing(self._c()) as c:
+            c.executescript(_SCHEMA)
+
+    def _c(self) -> sqlite3.Connection:
+        return sqlite3.connect(self.db, timeout=10)
+
+    # ---- workspaces ------------------------------------------------------------------
+
+    def save_workspace(self, ws: Workspace) -> None:
+        with closing(self._c()) as c, c:
+            c.execute("INSERT OR REPLACE INTO workspaces VALUES (?,?,?,?)",
+                      (ws.id, ws.name, ws.description, ws.created_at))
+
+    def workspaces(self) -> list[Workspace]:
+        with closing(self._c()) as c:
+            rows = c.execute("SELECT * FROM workspaces ORDER BY created_at DESC").fetchall()
+        return [Workspace(*r) for r in rows]
+
+    def workspace(self, ws_id: str) -> Workspace | None:
+        with closing(self._c()) as c:
+            r = c.execute("SELECT * FROM workspaces WHERE id=?", (ws_id,)).fetchone()
+        return Workspace(*r) if r else None
+
+    # ---- tasks -----------------------------------------------------------------------
+
+    def save_task(self, task: Task) -> None:
+        with closing(self._c()) as c, c:
+            c.execute("INSERT OR REPLACE INTO tasks VALUES (?,?,?,?,?,?,?,?)",
+                      (task.id, task.workspace_id, task.title, task.brief,
+                       json.dumps(list(task.context_from)),
+                       json.dumps(task.synthesis, ensure_ascii=False) if task.synthesis
+                       else None, task.created_at, task.updated_at))
+            c.execute("DELETE FROM assignments WHERE task_id=?", (task.id,))
+            c.executemany("INSERT INTO assignments VALUES (?,?,?,?)", [
+                (a.id, task.id, i, json.dumps({**asdict(a), "tools": list(a.tools)},
+                                              ensure_ascii=False))
+                for i, a in enumerate(task.assignments)])
+
+    def task(self, task_id: str) -> Task | None:
+        with closing(self._c()) as c:
+            r = c.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if not r:
+                return None
+            arows = c.execute("SELECT data FROM assignments WHERE task_id=? ORDER BY position",
+                              (task_id,)).fetchall()
+        task = Task(id=r[0], workspace_id=r[1], title=r[2], brief=r[3],
+                    context_from=tuple(json.loads(r[4])),
+                    synthesis=json.loads(r[5]) if r[5] else None,
+                    created_at=r[6], updated_at=r[7])
+        for (data,) in arows:
+            d = json.loads(data)
+            d["tools"] = tuple(d.get("tools") or ())
+            a = Assignment(**d)
+            if a.status == "running" and a.pid and a.pid != os.getpid() and \
+                    not _pid_alive(a.pid):
+                a.status = "interrupted"
+                a.error = {"code": "interrupted", "message": "The IAN process running this "
+                           "assignment ended before it finished.", "hint": "Run it again."}
+            task.assignments.append(a)
+        return task
+
+    def tasks(self, ws_id: str) -> list[Task]:
+        with closing(self._c()) as c:
+            ids = [r[0] for r in c.execute(
+                "SELECT id FROM tasks WHERE workspace_id=? ORDER BY updated_at DESC", (ws_id,))]
+        return [t for i in ids if (t := self.task(i))]
+
+    # ---- turn log --------------------------------------------------------------------
+
+    def start(self, record: TurnRecord) -> None:
+        values = asdict(record)
+        with closing(self._c()) as c, c:
+            c.execute(f"INSERT OR REPLACE INTO turns VALUES ({','.join('?' * 14)})",
+                      tuple(values[k] for k in _TURN_COLUMNS))
+
+    def finish(self, record: TurnRecord) -> None:
+        self.start(record)
+
+    def _turns(self, column: str, value: str) -> list[TurnRecord]:
+        assert column in ("task_id", "conversation_id")
+        with closing(self._c()) as c:
+            rows = c.execute(f"SELECT * FROM turns WHERE {column}=? ORDER BY started_at",
+                             (value,)).fetchall()
+        return [TurnRecord(**dict(zip(_TURN_COLUMNS, r, strict=True))) for r in rows]
+
+    def for_task(self, task_id: str) -> list[TurnRecord]:
+        return self._turns("task_id", task_id)
+
+    def for_conversation(self, conversation_id: str) -> list[TurnRecord]:
+        return self._turns("conversation_id", conversation_id)

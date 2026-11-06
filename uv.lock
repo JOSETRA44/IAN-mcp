@@ -322,8 +322,10 @@ dependencies = [
     { name = "mcp" },
     { name = "platformdirs" },
     { name = "pydantic" },
+    { name = "starlette" },
     { name = "typer" },
     { name = "tzlocal" },
+    { name = "uvicorn" },
     { name = "websockets" },
 ]
 
@@ -343,8 +345,10 @@ requires-dist = [
     { name = "mcp", specifier = ">=1.20" },
     { name = "platformdirs", specifier = ">=4" },
     { name = "pydantic", specifier = ">=2.9" },
+    { name = "starlette", specifier = ">=1.0" },
     { name = "typer", specifier = ">=0.15" },
     { name = "tzlocal", specifier = ">=5" },
+    { name = "uvicorn", specifier = ">=0.30" },
     { name = "websockets", specifier = ">=14" },
 ]
 

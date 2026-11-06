@@ -7,8 +7,10 @@ nothing below it, so every interface gets identical behaviour.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import time
+import uuid
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -20,6 +22,7 @@ from ian.application.ports import (
     ConversationRepo,
     CredentialVault,
     SessionMinter,
+    TurnLog,
 )
 from ian.application.registry import ProviderRegistry
 from ian.domain.errors import (
@@ -39,6 +42,8 @@ from ian.domain.models import (
     Credentials,
     ProviderInfo,
     Rung,
+    Trace,
+    TurnRecord,
 )
 
 log = logging.getLogger(__name__)
@@ -59,6 +64,7 @@ class IanService:
         conversations: ConversationRepo,
         minter: SessionMinter | None = None,
         on_answer: list[Callable[[AskRequest, AskResult], None]] | None = None,
+        turn_log: TurnLog | None = None,
     ):
         self.registry = registry
         self.vault = vault
@@ -67,6 +73,7 @@ class IanService:
         # Observers notified after every successful turn (e.g. the context layer's local
         # capture). Failures in an observer never affect the answer.
         self.on_answer: list[Callable[[AskRequest, AskResult], None]] = list(on_answer or [])
+        self.turn_log = turn_log
         # One in-flight turn per account: web sessions are single-user, and parallel
         # turns on one account starve each other (gemini-web-api devlog, media lock).
         self._locks: defaultdict[tuple[str, str], asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -136,11 +143,21 @@ class IanService:
                     hint="Omit conversation_id to start a new one, or list them with "
                          "ian_conversations.", provider=info.id)
 
-        async with (self._locks[(info.id, request.account)],
-                    self.vault.lock(info.id, request.account)):
-            creds = self._creds(info, request.account)  # re-read inside the lock: another
-            # process may have rotated the cookies since we last looked
-            result, state = await self._with_recovery(adapter, request, creds, conversation)
+        record = self._turn_started(info.id, request)
+        try:
+            async with (self._locks[(info.id, request.account)],
+                        self.vault.lock(info.id, request.account)):
+                creds = self._creds(info, request.account)  # re-read inside the lock: another
+                # process may have rotated the cookies since we last looked
+                result, state = await self._with_recovery(adapter, request, creds,
+                                                          conversation)
+        except IanError as exc:
+            self._turn_finished(record, None, exc.code)
+            raise
+        except BaseException:
+            self._turn_finished(record, None, "internal")
+            raise
+        self._turn_finished(record, result.conversation_id, None)
 
         self._remember(info, request, result, state, conversation)
         for observer in self.on_answer:
@@ -162,6 +179,30 @@ class IanService:
         return list(await asyncio.gather(*(one(p) for p in providers)))
 
     # ---- internals -----------------------------------------------------------------
+
+    def _turn_started(self, provider: str, request: AskRequest) -> TurnRecord | None:
+        if self.turn_log is None:
+            return None
+        trace = request.trace or Trace()
+        record = TurnRecord(
+            id=f"turn_{uuid.uuid4().hex[:12]}", provider=provider, origin=trace.origin,
+            purpose=trace.purpose,
+            prompt_digest=hashlib.sha256(request.prompt.encode()).hexdigest()[:16],
+            prompt_head=" ".join(request.prompt.split())[:120], status="started",
+            started_at=time.time(), conversation_id=request.conversation_id,
+            task_id=trace.task_id, assignment_id=trace.assignment_id, run_id=trace.run_id)
+        self.turn_log.start(record)
+        return record
+
+    def _turn_finished(self, record: TurnRecord | None, conversation_id: str | None,
+                       error_code: str | None) -> None:
+        if record is None or self.turn_log is None:
+            return
+        record.status = "failed" if error_code else "done"
+        record.error_code = error_code
+        record.conversation_id = conversation_id or record.conversation_id
+        record.finished_at = time.time()
+        self.turn_log.finish(record)
 
     def _creds(self, info: ProviderInfo, account: str) -> Credentials:
         creds = self.vault.load(info.id, account)

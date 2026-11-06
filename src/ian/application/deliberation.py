@@ -16,11 +16,12 @@ from __future__ import annotations
 
 import asyncio
 import re
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
 from ian.domain.errors import IanError
-from ian.domain.models import AskRequest
+from ian.domain.models import AskRequest, Trace
 
 ROUND1 = """You are one of several independent analysts asked the same question separately.
 Judge it on the merits. Do not guess or adopt what the person asking believes or hopes; if
@@ -84,13 +85,17 @@ class Deliberation:
         self.svc = service
 
     async def run(self, providers: list[str], question: str, *, debate: bool = False,
-                  words: int = 160, context: str | None = None) -> list[Position]:
+                  words: int = 160, context: str | None = None,
+                  origin: str = "cli") -> list[Position]:
         body = f"{context}\n\n{question}" if context else question
+        run_id = f"delib_{uuid.uuid4().hex[:10]}"
+        trace1 = Trace(origin=origin, purpose="deliberation:round1", run_id=run_id)
+        trace2 = Trace(origin=origin, purpose="deliberation:round2", run_id=run_id)
         prompt1 = ROUND1.format(words=words, question=body)
 
         async def first(pid: str) -> Position:
             try:
-                r = await self.svc.ask(AskRequest(pid, prompt1))
+                r = await self.svc.ask(AskRequest(pid, prompt1, trace=trace1))
                 return Position(pid, r.conversation_id, parse_position(r.text))
             except IanError as exc:
                 return Position(pid, None, error=exc.to_dict())
@@ -108,7 +113,8 @@ class Deliberation:
                     for o in ok if o is not me)
                 try:
                     r = await self.svc.ask(AskRequest(me.provider, ROUND2.format(
-                        words=words, peers=peers), conversation_id=me.conversation_id))
+                        words=words, peers=peers), conversation_id=me.conversation_id,
+                        trace=trace2))
                     me.round2 = parse_position(r.text)
                 except IanError as exc:
                     me.round2 = {"error": exc.to_dict()}

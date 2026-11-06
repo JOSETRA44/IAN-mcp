@@ -129,6 +129,7 @@ class AskRequest:
     assistant: str | None = None  # GPT / Gem / style id from the catalog
     project: str | None = None  # project id from the catalog
     mode: str = "chat"
+    trace: Trace | None = None  # who/why this turn exists (audit; never sent to providers)
 
     def options(self) -> dict[str, object]:
         """Only the options the caller actually set (for validation and reporting)."""
@@ -227,3 +228,96 @@ class TranscriptMessage:
     role: str  # "user" | "assistant"
     text: str
     created_at: float | None = None
+
+
+
+# ---- traceability and collaborative work --------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Trace:
+    """Why a turn exists. Recorded for every turn so any conversation can be explained:
+    which interface started it, for which task/assignment or deliberation round."""
+
+    origin: str = "cli"  # "cli" | "mcp" | "ui"
+    purpose: str = "ask"  # "ask" | "task" | "task:continue" | "deliberation:r1" | ...
+    task_id: str | None = None
+    assignment_id: str | None = None
+    run_id: str | None = None  # groups the turns of one deliberation / task run
+
+
+@dataclass(slots=True)
+class TurnRecord:
+    id: str
+    provider: str
+    origin: str
+    purpose: str
+    prompt_digest: str  # sha256 prefix: detects accidental duplicates without storing text
+    prompt_head: str
+    status: str  # started | done | failed
+    started_at: float
+    conversation_id: str | None = None
+    task_id: str | None = None
+    assignment_id: str | None = None
+    run_id: str | None = None
+    error_code: str | None = None
+    finished_at: float | None = None
+
+
+@dataclass(slots=True)
+class Workspace:
+    id: str
+    name: str
+    description: str
+    created_at: float
+
+
+@dataclass(slots=True)
+class Assignment:
+    """One AI working on a task with a given approach. Its conversation persists, so the
+    work can be continued later from any interface."""
+
+    id: str
+    task_id: str
+    provider: str
+    approach: str
+    model: str | None = None
+    reasoning: str | None = None
+    tools: tuple[str, ...] = ()
+    status: str = "pending"  # pending | running | done | failed | interrupted
+    conversation_id: str | None = None
+    result: str | None = None
+    applied: dict[str, object] = field(default_factory=dict)
+    artifacts: list[dict[str, object]] = field(default_factory=list)
+    error: dict[str, object] | None = None
+    url: str | None = None
+    turns: int = 0
+    # Every exchange of this assignment, oldest first: {"kind", "prompt", "result", "at"}.
+    history: list[dict[str, object]] = field(default_factory=list)
+    pid: int = 0
+    started_at: float | None = None
+    finished_at: float | None = None
+
+
+@dataclass(slots=True)
+class Task:
+    id: str
+    workspace_id: str
+    title: str
+    brief: str
+    created_at: float
+    updated_at: float
+    context_from: tuple[str, ...] = ()
+    synthesis: dict[str, object] | None = None
+    assignments: list[Assignment] = field(default_factory=list)
+
+    @property
+    def status(self) -> str:
+        states = {a.status for a in self.assignments}
+        if not states:
+            return "draft"
+        if states & {"running", "pending"}:
+            return "running"
+        if states <= {"done"}:
+            return "done"
+        return "partial" if "done" in states else "failed"

@@ -10,11 +10,13 @@ from ian.application.deliberation import Deliberation
 from ian.application.jobs import JobRunner
 from ian.application.registry import ProviderRegistry
 from ian.application.service import IanService
+from ian.application.tasks import TaskService
 from ian.infrastructure import paths
 from ian.infrastructure.browser.cdp import CdpMinter
 from ian.infrastructure.persistence.context_index import SqliteContextIndex
 from ian.infrastructure.persistence.job_store import SqliteJobStore
 from ian.infrastructure.persistence.sqlite_repo import SqliteConversationRepo
+from ian.infrastructure.persistence.workspace_repo import SqliteWorkspaceRepo
 from ian.infrastructure.security.vault import EncryptedFileVault
 
 
@@ -31,6 +33,16 @@ def deliberation() -> Deliberation:
 
 
 @cache
+def workspace_repo() -> SqliteWorkspaceRepo:
+    return SqliteWorkspaceRepo(paths.db_path())
+
+
+@cache
+def tasks() -> TaskService:
+    return TaskService(service(), workspace_repo(), context())
+
+
+@cache
 def jobs() -> JobRunner:
     return JobRunner(SqliteJobStore(paths.db_path()), service().ask)
 
@@ -38,4 +50,5 @@ def jobs() -> JobRunner:
 @cache
 def service() -> IanService:
     registry = ProviderRegistry.discover(include_fake=os.environ.get("IAN_ENABLE_FAKE") == "1")
-    return IanService(registry, EncryptedFileVault(), SqliteConversationRepo(), CdpMinter())
+    return IanService(registry, EncryptedFileVault(), SqliteConversationRepo(), CdpMinter(),
+                      turn_log=workspace_repo())
