@@ -171,22 +171,52 @@ def parse_batch(raw: str, rpcid: str) -> Any:
     return None
 
 
-def parse_user_status(body: Any) -> tuple[str, list[tuple[str, str, str]]]:
-    """(plan, [(model_id, label, description)]). Plan mapping from account flags follows
-    the public gemini_webapi knowledge (115 → plus, 8/19/16/106 → pro, else free)."""
+@dataclass(frozen=True, slots=True)
+class GeminiModel:
+    id: str
+    label: str
+    description: str
+    number: int  # goes into the model header and inner[79]
+
+
+def account_capacity(body: Any) -> tuple[int, int]:
+    """(capacity, capacity_field) for the model header, from account flags (knowledge from
+    gemini_webapi; 21/22 tier -> field 13, 115 cap -> 4, 16 tier|106 cap -> 3,
+    8 tier|19 cap -> 2, else 1)."""
     tiers = _at(body, 16) or []
     caps = _at(body, 17) or []
+    if 21 in tiers:
+        return 1, 13
+    if 22 in tiers:
+        return 2, 13
     if 115 in caps:
-        plan = "plus"
-    elif 16 in tiers or 106 in caps or 8 in tiers or 19 in caps:
-        plan = "pro"
-    else:
-        plan = "free"
+        return 4, 12
+    if 16 in tiers or 106 in caps:
+        return 3, 12
+    return (2, 12) if 8 in tiers or 19 in caps else (1, 12)
+
+
+def parse_user_status(body: Any) -> tuple[str, list[GeminiModel]]:
+    """(plan, models) from the GET_USER_STATUS RPC."""
+    capacity, _ = account_capacity(body)
+    plan = {4: "plus", 3: "pro", 2: "pro"}.get(capacity, "free")
     models = []
     for m in _at(body, 15) or []:
         if not isinstance(m, list) or not _at(m, 0):
             continue
         label = _at(m, 11) or _at(m, 19) or _at(m, 1) or _at(m, 0)
         desc = _at(m, 12) or _at(m, 2) or ""
-        models.append((str(_at(m, 0)), str(label), str(desc)))
+        number = _at(m, 17) if isinstance(_at(m, 17), int) else (
+            _at(m, 9) if isinstance(_at(m, 9), int) else 1)
+        models.append(GeminiModel(str(_at(m, 0)), str(label), str(desc), number))
     return plan, models
+
+
+def model_headers(model_id: str, number: int, capacity: int, field: int) -> dict[str, str]:
+    tail = f"null,{capacity}" if field == 13 else str(capacity)
+    return {
+        "x-goog-ext-525001261-jspb": (f'[1,null,null,null,"{model_id}",null,null,0,'
+                                      f"[4,5,6,8],null,null,{tail},null,null,{number}]"),
+        "x-goog-ext-73010989-jspb": "[0]",
+        "x-goog-ext-73010990-jspb": "[0,0,0]",
+    }

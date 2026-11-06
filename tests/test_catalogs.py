@@ -47,5 +47,10 @@ def test_gemini_user_status_rpc():
     part = ["wrb.fr", gm.RPC_USER_STATUS, json.dumps(body)]
     raw = ")]}'\n" + json.dumps([part]) + "\n"
     plan, models = gm.parse_user_status(gm.parse_batch(raw, gm.RPC_USER_STATUS))
-    assert plan == "plus" and models == [("id1", "3.8 Flash", "Ayuda completa")]
+    assert plan == "plus"
+    assert [(m.id, m.label, m.description, m.number) for m in models] == [
+        ("id1", "3.8 Flash", "Ayuda completa", 1)]
+    assert gm.account_capacity(gm.parse_batch(raw, gm.RPC_USER_STATUS)) == (4, 12)
+    h = gm.model_headers("id1", 3, 4, 12)["x-goog-ext-525001261-jspb"]
+    assert '"id1"' in h and h.endswith(",4,null,null,3]")
     assert gm.parse_batch(raw, "other") is None
