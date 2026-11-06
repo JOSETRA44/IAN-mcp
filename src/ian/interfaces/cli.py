@@ -257,7 +257,8 @@ def mcp() -> None:
 
 
 @app.command()
-def install(client: Annotated[str, typer.Argument(help="claude | codex | opencode | gemini")],
+def install(client: Annotated[str, typer.Argument(
+        help="claude | codex | opencode | gemini | skill")],
             apply: Annotated[bool, typer.Option(help="Run the command instead of "
                                                      "printing it.")] = False) -> None:
     """Register IAN as an MCP server in an agent CLI."""
@@ -267,6 +268,15 @@ def install(client: Annotated[str, typer.Argument(help="claude | codex | opencod
         "codex": ["codex", "mcp", "add", "ian", "--", exe, "mcp"],
         "gemini": ["gemini", "mcp", "add", "ian", exe, "mcp"],
     }
+    if client == "skill":
+        src = Path(__file__).resolve().parents[3] / "skills" / "ian"
+        dst = Path.home() / ".claude" / "skills" / "ian"
+        if not apply:
+            typer.echo(f"copy {src} -> {dst}   (re-run with --apply to do it)")
+            return
+        shutil.copytree(src, dst, dirs_exist_ok=True)
+        typer.echo(f"installed skill at {dst}")
+        return
     if client == "opencode":
         typer.echo(json.dumps({"mcp": {"ian": {"type": "local", "command": [exe, "mcp"]}}},
                               indent=2))

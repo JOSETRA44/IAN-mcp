@@ -181,8 +181,13 @@ class ChatGPTAdapter:
                 conv = await self._get_json(s, f"/backend-api/conversation/{conv_id}", auth)
                 known = set(p.user_message_ids(conv))
                 chain = p.path_to_leaf(conv)
-                hydrate_snippet = next((p.text_of(m).strip()[:30] for m in reversed(chain)
-                                        if p.text_of(m).strip()), "")
+                # The page renders markdown (bold has no asterisks), so wait for plain words
+                # of the last USER message, which is what was typed (bug found 2026-11-06).
+                hydrate_snippet = next(
+                    (p.plain_snippet(p.normalize_prompt(p.text_of(m)))
+                     for m in reversed(chain)
+                     if (m.get("author") or {}).get("role") == "user" and p.text_of(m).strip()),
+                    "")
             else:
                 listing = await self._get_json(s, "/backend-api/conversations", auth,
                                                offset=0, limit=5, order="updated")

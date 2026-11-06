@@ -183,3 +183,9 @@ def normalize_prompt(text: str) -> str:
     """User text as typed: tool chips are stored as `[$name](app://connector…)` prefixes
     (observed for deep research 2026-11-05) and whitespace is collapsed."""
     return " ".join(_TOOL_MENTION.sub("", text).split())
+
+
+def plain_snippet(text: str, words: int = 4) -> str:
+    """A few leading words with markdown/punctuation removed, safe to look for in the DOM."""
+    clean = re.sub(r"[*_`#>\[\]()~|]", " ", text)
+    return " ".join(clean.split()[:words])

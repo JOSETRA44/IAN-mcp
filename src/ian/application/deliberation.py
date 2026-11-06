@@ -55,7 +55,7 @@ def parse_position(text: str) -> dict[str, Any]:
     for i, m in enumerate(matches):
         end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
         # "**ANSWER:** x" puts the closing bold after the colon; drop markdown leftovers.
-        value = (m.group(2) + text[m.end():end]).strip().lstrip("*_ ").rstrip("*_ ")
+        value = (m.group(2) + text[m.end():end]).replace("**", "").strip().strip("*_ ")
         found[m.group(1).lower()] = " ".join(value.split())
     if "confidence" in found:
         num = re.search(r"\d{1,3}", found["confidence"])

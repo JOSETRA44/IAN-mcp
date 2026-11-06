@@ -217,10 +217,14 @@ class ContextService:
                                        hint="Search first (ian_context with a query) so the "
                                             "history is synced.", provider=provider)
         all_ps = self.index.passages(provider, native)
+        # The opening of the first answer usually carries the core facts; then the passages
+        # covering most of the query's terms (prompt meta-words otherwise pull the wrong ones).
+        opening = [p for p in all_ps if p.role == "assistant"][:1]
         if query:
-            wanted = {p.seq for p in self.index.search(query, [provider], limit=60)
-                      if p.native_id == native}
-            chosen = [p for p in all_ps if p.seq in wanted] or all_ps[-4:]
+            terms = query_terms(query)
+            ranked = sorted(all_ps, key=lambda p: -coverage(terms, p.text))
+            best = [p for p in ranked if coverage(terms, p.text) > 0][:4]
+            chosen = list({p.seq: p for p in opening + best}.values()) or all_ps[-4:]
         else:
             chosen = all_ps[:2] + all_ps[-4:] if len(all_ps) > 6 else all_ps
         out, used = [], 0

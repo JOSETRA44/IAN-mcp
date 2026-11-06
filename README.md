@@ -74,9 +74,14 @@ ian install opencode   # prints the JSON block for opencode.json
 | `ian_ask` | prompt a web AI with `model`, `reasoning`, `tools` (web_search, deep_research, image_generation), `assistant`, `project`, `files`; continue with `conversation_id`; `background` → job |
 | `ian_catalog` | the account's live models (+ reasoning levels and tools each accepts), plan, assistants, projects |
 | `ian_job` | status / result / cancel of background asks (deep research is always background) |
-| `ian_consult` | same prompt to several web AIs in parallel (second opinions) |
+| `ian_context` | search the user's past chats across providers (read-only) → ranked, budgeted snippets with provenance; or relevant excerpts of one chat |
+| `ian_consult` | independent (blind, neutral, structured) opinions; `mode="debate"` adds an anonymised critique round |
 | `ian_providers` | capability matrix + login state (`check_sessions` to probe live) |
 | `ian_conversations` | recent threads to continue |
+
+Agent guidance (when to continue a thread vs. quote context, how to avoid flattering
+answers, how to keep context small) ships as a skill: `ian install skill --apply` copies
+[`skills/ian/SKILL.md`](skills/ian/SKILL.md) to `~/.claude/skills/ian`.
 
 Errors come back as `is_error` with a `code` and an actionable `hint` (e.g.
 `not_logged_in` → "ask the user to run `ian login gemini`").
