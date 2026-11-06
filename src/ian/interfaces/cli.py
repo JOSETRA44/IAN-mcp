@@ -124,10 +124,15 @@ def ask(
                                    conversation_id=conversation)))
     if as_json:
         typer.echo(json.dumps({"text": r.text, "conversation_id": r.conversation_id,
-                               "url": r.url, "rung": r.rung.value, "elapsed_s": r.elapsed_s},
+                               "url": r.url, "rung": r.rung.value, "elapsed_s": r.elapsed_s,
+                               "artifacts": [{"kind": a.kind, "path": str(a.path) if a.path
+                                              else None, "url": a.url}
+                                             for a in r.artifacts]},
                               ensure_ascii=False))
     else:
         typer.echo(r.text)
+        for a in r.artifacts:
+            typer.echo(f"[{a.kind}] {a.path or a.url}")
         typer.secho(f"\n[{r.conversation_id} · {r.elapsed_s}s · {r.rung.value}]", fg="bright_black",
                     err=True)
 

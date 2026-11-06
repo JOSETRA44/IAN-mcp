@@ -75,3 +75,18 @@ Findings that shape the implementation:
 - DOM message selectors drifted (`[data-message-author-role]` = 0); reads never use the DOM.
 Cost per send: one Chrome process for ~6–8 s; everything else (session, id, answer,
 history) is pure HTTP. Not a persistent browser.
+
+## 6. Implemented and verified live (2026-11-05)
+`ian.providers.chatgpt` + generic `ian.providers._sdk.page.ephemeral_page`:
+| Check | Result |
+|---|---|
+| CLI new conversation | "OK", 14.3 s end to end |
+| continuation (same conversation) | "SAUCE" recalled, 13.0 s |
+| image generation | 1254x1254 PNG (1.3 MB) downloaded over HTTP via `/backend-api/files/download/{id}`, 39 s |
+| image input (attach that PNG) | "Un colibrí elaborado con la técnica artística del origami.", 25.7 s |
+| MCP stdio new + continuation | "MCP CHATGPT OK" → "mcp chatgpt ok" |
+| Chrome processes after every call | 0 |
+Bug found by the live run and fixed: a turn holds intermediate assistant steps
+(`reasoning_recap`, a `recipient=bio` memory call, its `tool` result) before the final
+`channel=final, recipient=all` message; completion now requires that final message
+(regression test `test_intermediate_steps_do_not_complete_the_turn`).

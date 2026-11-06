@@ -140,7 +140,8 @@ class IanService:
             try:
                 result, state = await adapter.ask(request, creds, conversation)
                 result.elapsed_s = round(time.monotonic() - started, 2)
-                result.rung = rung
+                if rung is Rung.MINT:  # recovery path; otherwise keep what the adapter used
+                    result.rung = rung
                 return result, state
             except (SessionStale, NeedsMint) as exc:
                 attempt += 1

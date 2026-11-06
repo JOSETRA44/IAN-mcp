@@ -1,0 +1,77 @@
+from ian.providers.chatgpt import protocol as p
+
+
+def _node(mid, parent, role, parts, ctype="text", status="finished_successfully", meta=None,
+          recipient="all", channel=None):
+    return mid, {"id": mid, "parent": parent, "message": {
+        "id": mid, "author": {"role": role}, "status": status, "metadata": meta or {},
+        "recipient": recipient, "channel": channel,
+        "content": {"content_type": ctype, "parts": parts}}}
+
+
+def _conv(*nodes, current):
+    return {"mapping": dict(nodes), "current_node": current}
+
+
+ROOT = ("root", {"id": "root", "parent": None, "message": None})
+
+
+def test_turn_after_finds_our_prompt_and_answer():
+    c = _conv(ROOT, _node("u1", "root", "user", ["Recuerda 73914. Responde OK"]),
+              _node("a1", "u1", "assistant", ["OK"]), current="a1")
+    t = p.turn_after(c, "Recuerda 73914. Responde OK", set())
+    assert t.user_id == "u1" and t.text == "OK" and t.complete
+
+
+def test_known_user_messages_are_skipped_on_continuation():
+    c = _conv(ROOT, _node("u1", "root", "user", ["hola"]), _node("a1", "u1", "assistant", ["1"]),
+              _node("u2", "a1", "user", ["hola"]), _node("a2", "u2", "assistant", ["2"]),
+              current="a2")
+    t = p.turn_after(c, "hola", {"u1"})
+    assert t.user_id == "u2" and t.text == "2"
+
+
+def test_incomplete_while_generating():
+    c = _conv(ROOT, _node("u1", "root", "user", ["q"]),
+              _node("a1", "u1", "assistant", ["par"], status="in_progress"), current="a1")
+    assert not p.turn_after(c, "q", set()).complete
+
+
+def test_not_complete_before_any_answer():
+    c = _conv(ROOT, _node("u1", "root", "user", ["q"]), current="u1")
+    t = p.turn_after(c, "q", set())
+    assert t.user_id == "u1" and not t.complete
+
+
+def test_generated_images_are_collected():
+    img = {"content_type": "image_asset_pointer", "asset_pointer": "sediment://file_abc"}
+    old = {"content_type": "image_asset_pointer", "asset_pointer": "file-service://file-XYZ"}
+    c = _conv(ROOT, _node("u1", "root", "user", ["dibuja un gato"]),
+              _node("t1", "u1", "tool", [img, old], ctype="multimodal_text"),
+              _node("a1", "t1", "assistant", ["Aquí está."]), current="a1")
+    t = p.turn_after(c, "dibuja un gato", set())
+    assert t.image_file_ids == ["file_abc", "file-XYZ"] and t.text == "Aquí está." and t.complete
+
+
+def test_prompt_matching_ignores_whitespace_and_unrelated_turns():
+    c = _conv(ROOT, _node("u1", "root", "user", ["otra cosa"]), current="u1")
+    assert p.turn_after(c, "hola", set()).user_id is None
+    c2 = _conv(ROOT, _node("u1", "root", "user", ["Línea  uno\nlínea dos"]), current="u1")
+    assert p.turn_after(c2, "Línea uno línea dos", set()).user_id == "u1"
+
+
+def test_intermediate_steps_do_not_complete_the_turn():
+    """Live shape 2026-11-05: reasoning recap -> memory tool call -> tool result -> final."""
+    steps = [ROOT, _node("u1", "root", "user", ["Recuerda TEJO. Responde OK"]),
+             _node("r1", "u1", "assistant", [], ctype="reasoning_recap")]
+    c = _conv(*steps, current="r1")
+    assert not p.turn_after(c, "Recuerda TEJO. Responde OK", set()).complete
+    steps += [_node("b1", "r1", "assistant", [], ctype="code", recipient="bio",
+                    channel="commentary"),
+              _node("t1", "b1", "tool", ["Model set context updated."], recipient="assistant",
+                    channel="commentary")]
+    c = _conv(*steps, current="t1")
+    assert not p.turn_after(c, "Recuerda TEJO. Responde OK", set()).complete
+    steps.append(_node("f1", "t1", "assistant", ["OK"], channel="final"))
+    t = p.turn_after(_conv(*steps, current="f1"), "Recuerda TEJO. Responde OK", set())
+    assert t.complete and t.text == "OK"

@@ -20,7 +20,7 @@ no API keys; usage counts against your web plan.
 |---|---|---|---|---|---|
 | Gemini | ✅ verified | ✅ verified | 🧪 URLs only | planned | fresh `ian login` + HTTP-only use verified; lifetime soak running |
 | Claude.ai | ✅ verified | ✅ verified | — | planned | `login_mode=plain` (normal browser, session read afterwards); ~1.5–3.7 s/turn |
-| ChatGPT | ⛔ unsupported | ⛔ | — | — | login + session/read over HTTP work; sending needs PoW + Turnstile + browser telemetry, which IAN does not forge ([evidence](docs/research/2026-11-05-chatgpt-http.md)) |
+| ChatGPT | ✅ verified | ✅ verified | ✅ generate + input | ✅ images | HTTP for session/reads/downloads; the site's own UI sends in a ~6-8 s off-screen browser, closed before the answer ([evidence](docs/research/2026-11-05-chatgpt-http.md)) |
 | Grok, MS Copilot | not investigated live | | | | reported to need browser-only anti-bot tokens |
 | NotebookLM, DeepSeek, Qwen, Perplexity | planned | | | | evidence in docs/research |
 
