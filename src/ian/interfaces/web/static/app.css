@@ -76,7 +76,8 @@ a:hover { text-decoration: underline; }
 }
 .side-item:hover { background: rgba(255, 255, 255, 0.6); }
 .side-item.selected { background: var(--ink-0); color: #fff; }
-.side-item .meta { margin-left: auto; font: 10px var(--mono); color: var(--muted-3); }
+.side-item .meta { margin-left: auto; font: 10px var(--mono); color: var(--muted-3);
+  white-space: nowrap; flex: none; }
 .side-item.selected .meta { color: rgba(255, 255, 255, 0.55); }
 .side-item .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .providers { padding: 14px 22px 20px; border-top: 1px solid var(--line); display: flex;
@@ -143,13 +144,14 @@ h2 { font: 600 15px var(--display); margin: 0; }
 }
 .pill.blue { color: var(--blue); border-color: rgba(14,42,197,.2); }
 .pill.dark { background: var(--ink-0); color: #fff; border-color: var(--ink-0); }
-.chip-btn { cursor: pointer; transition: background .2s; }
+.chip-btn { cursor: pointer; transition: background .2s, color .2s; border-color: #dfe3ee;
+  background: #fff; }
 .chip-btn:hover { background: #fff; }
 .chip-btn.on { background: var(--ink-0); color: #fff; border-color: var(--ink-0); }
 
 /* ---- composer ---- */
 .asg-row {
-  display: grid; grid-template-columns: 150px 1fr 190px auto auto; gap: 10px; align-items: center;
+  display: grid; grid-template-columns: 150px 1fr 210px auto auto; gap: 10px; align-items: center;
   padding: 10px; border-radius: 14px; background: rgba(255,255,255,.45); border: 1px solid #edf0f7;
 }
 .presets { display: flex; flex-wrap: wrap; gap: 6px; }

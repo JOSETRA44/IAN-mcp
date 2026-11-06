@@ -25,8 +25,11 @@ from ian.domain.errors import ConversationNotFound, IanError, UnknownProvider
 from ian.domain.models import AskRequest, Assignment, Task, Trace, Workspace
 
 APPROACH_PROMPT = """You are one of several AIs working on the same task independently, each
-with a different approach. Work concretely; state your assumptions; if the task's premise
-is wrong, say so instead of going along with it.
+assigned a DIFFERENT approach. The value of this exercise is the diversity of angles, so
+commit to yours even where you would personally recommend something else (e.g. a devil's
+advocate argues seriously against the obvious option; a critic hunts for flaws). Work
+concretely, state your assumptions, and if the task's premise is wrong, say so. Answer in
+the language of the task.
 
 Your approach: {approach}
 
@@ -35,13 +38,14 @@ Task:
 
 REVIEW_PROMPT = """Other AIs worked on the same task with different approaches (their work
 is below, labelled by approach). Critically review their work AND yours: point out concrete
-errors, gaps or better ideas, without agreeing just to converge. Then give your improved
-answer.
+errors, gaps or better ideas, without agreeing just to converge. Keep your own approach.
+Then give your improved answer, in the language of the task.
 
 {others}"""
 
 SYNTHESIS_PROMPT = """Several AIs worked on the task below with different approaches. Compare
-their results (labelled by approach). Reply with these sections, concisely:
+their results (labelled by approach). Answer in the language of the task, with these
+sections, concisely:
 1. Agreements  2. Disagreements and which side is better supported  3. Best elements to keep
 4. Recommended combined answer  5. Open risks or questions
 

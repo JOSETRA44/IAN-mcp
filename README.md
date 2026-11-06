@@ -60,6 +60,16 @@ Import instead of opening a browser (e.g. a Firefox cookie export, which is not
 device-bound): `ian login gemini --import cookies.json`. If another browser keeps using that
 session, add `--borrowed` so IAN never rotates it (rotation would log that browser out).
 
+### Web workspace (humans + agents on the same tasks)
+```bash
+ian ui          # http://127.0.0.1:8765 — workspaces, multi-AI tasks, compare, continue
+```
+Create a task once, send it to several AIs with different approaches (critic, implementer,
+devil's advocate…), watch them run, compare side by side, ask for a cross-review or a
+synthesis, and continue any line of work later. Workspaces are shared with MCP
+(`ian_task`) and the CLI (`ian tasks`); every turn is traced (`ui|mcp|cli`, purpose,
+task/assignment). Design and validation: `docs/research/2026-11-06-collaboration-platform.md`.
+
 ### Register with your agent
 ```bash
 ian install claude     # prints: claude mcp add -s user ian -- <ian> mcp   (--apply to run)
@@ -74,6 +84,7 @@ ian install opencode   # prints the JSON block for opencode.json
 | `ian_ask` | prompt a web AI with `model`, `reasoning`, `tools` (web_search, deep_research, image_generation), `assistant`, `project`, `files`; continue with `conversation_id`; `background` → job |
 | `ian_catalog` | the account's live models (+ reasoning levels and tools each accepts), plan, assistants, projects |
 | `ian_job` | status / result / cancel of background asks (deep research is always background) |
+| `ian_task` | the same persistent multi-AI tasks the web UI shows: create (several approaches), run, status, continue, review, synthesize |
 | `ian_context` | search the user's past chats across providers (read-only) → ranked, budgeted snippets with provenance; or relevant excerpts of one chat |
 | `ian_consult` | independent (blind, neutral, structured) opinions; `mode="debate"` adds an anonymised critique round |
 | `ian_providers` | capability matrix + login state (`check_sessions` to probe live) |

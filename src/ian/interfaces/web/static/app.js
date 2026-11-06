@@ -15,6 +15,9 @@ const PRESETS = [
   ["Simplificador", "La solución más simple que realmente funcione."],
 ];
 const TOOLS = [["web_search", "Web"], ["image_generation", "Imagen"], ["deep_research", "Investigación"]];
+const STATUS = { done: "completada", running: "en curso", failed: "falló", partial: "parcial",
+  pending: "pendiente", interrupted: "interrumpida", draft: "borrador" };
+const st = s => STATUS[s] || s;
 
 // ---------- helpers ----------
 function esc(s) {
@@ -158,6 +161,7 @@ function showComposer() {
         <div class="row"><span class="mono-label grow">Enfoques · una IA por fila</span>
           <button class="btn small" id="add-asg">+ Añadir</button></div>
         <div class="stack" id="asg-rows"></div>
+        <datalist id="approach-presets">${PRESETS.map(([n, d]) => `<option value="${esc(n)}">${esc(d)}</option>`).join("")}</datalist>
       </div></div>
       <div class="card"><div class="card-inner stack">
         <span class="mono-label">Contexto de conversaciones anteriores (opcional)</span>
@@ -203,12 +207,11 @@ function renderAssignments() {
     const caps = capsOf(a.provider);
     const row = h(`<div class="stack" style="gap:6px"><div class="asg-row">
       <select class="select" data-k="provider">${logged.map(p => `<option value="${p.id}" ${p.id === a.provider ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
-      <input class="input" data-k="approach" value="${esc(a.approach)}" placeholder="Enfoque o rol" />
+      <input class="input" data-k="approach" list="approach-presets" value="${esc(a.approach)}" placeholder="Enfoque o rol (elige o escribe)" />
       <select class="select" data-k="model"><option value="">Modelo por defecto</option></select>
       <div class="row">${TOOLS.filter(([t]) => caps[t] && caps[t] !== "unsupported").map(([t, label]) =>
         `<span class="pill chip-btn ${a.tools.includes(t) ? "on" : ""}" data-tool="${t}">${label}</span>`).join("")}</div>
-      <button class="icon-btn" data-rm title="Quitar">×</button></div>
-      <div class="presets">${PRESETS.map(([n, d]) => `<span class="pill chip-btn" title="${esc(d)}" data-preset="${esc(n)}">${esc(n)}</span>`).join("")}</div></div>`);
+      <button class="icon-btn" data-rm title="Quitar">×</button></div></div>`);
     row.querySelector('[data-k="provider"]').onchange = e => { a.provider = e.target.value; a.model = ""; a.tools = []; renderAssignments(); };
     row.querySelector('[data-k="approach"]').oninput = e => { a.approach = e.target.value; };
     const sel = row.querySelector('[data-k="model"]');
@@ -220,7 +223,6 @@ function renderAssignments() {
     row.querySelectorAll("[data-tool]").forEach(c => c.onclick = () => {
       const t = c.dataset.tool; a.tools = a.tools.includes(t) ? a.tools.filter(x => x !== t) : [...a.tools, t]; renderAssignments();
     });
-    row.querySelectorAll("[data-preset]").forEach(c => c.onclick = () => { a.approach = c.dataset.preset; renderAssignments(); });
     row.querySelector("[data-rm]").onclick = () => { draft.assignments.splice(i, 1); renderAssignments(); };
     box.appendChild(row);
   });
@@ -288,7 +290,7 @@ function renderTask() {
   view.innerHTML = `
     <div class="page-head"><div>
       <span class="mono-label">Tarea · ${esc(t.id)}</span><h1>${esc(t.title)}</h1></div>
-      <div class="row"><span class="pill ${t.status === "running" ? "blue" : ""}"><span class="dot ${t.status}"></span>${esc(t.status)}</span>
+      <div class="row"><span class="pill ${t.status === "running" ? "blue" : ""}"><span class="dot ${t.status}"></span>${esc(st(t.status))}</span>
         <span class="pill">${t.assignments.length} IA · ${ago(t.created_at)}</span></div></div>
     <div class="stack">
       <div class="card"><div class="card-inner">
@@ -307,7 +309,7 @@ function renderTask() {
       <div class="card"><div class="card-inner"><details><summary class="mono-label" style="cursor:pointer">Trazabilidad · ${t.trace.length} turnos</summary>
         <table class="trace" style="margin-top:10px"><thead><tr><th>Hora</th><th>IA</th><th>Propósito</th><th>Origen</th><th>Estado</th><th>Conversación</th><th>Prompt #</th></tr></thead>
         <tbody>${t.trace.map(r => `<tr><td>${new Date(r.started_at * 1000).toLocaleTimeString()}</td><td>${esc(providerName(r.provider))}</td>
-          <td>${esc(r.purpose)}</td><td>${esc(r.origin)}</td><td>${esc(r.status)}${r.error_code ? " · " + esc(r.error_code) : ""}</td>
+          <td>${esc(r.purpose)}</td><td>${esc(r.origin)}</td><td>${esc(st(r.status))}${r.error_code ? " · " + esc(r.error_code) : ""}</td>
           <td>${esc((r.conversation_id || "").slice(0, 28))}</td><td>${esc(r.prompt_digest.slice(0, 8))}</td></tr>`).join("")}</tbody></table>
         <p class="subtle" style="font-size:12px">Cada fila es un turno enviado por IAN con su motivo. Dos filas con el mismo <em>prompt #</em> y propósito indicarían una duplicación.</p>
       </details></div></div>
@@ -332,7 +334,7 @@ function resultCard(a) {
   else body = `<div class="md">${md(a.result)}${arts}</div>`;
   const older = (a.history || []).slice(0, -1);
   return `<div class="card" data-asg="${a.id}"><div class="card-inner">
-    <div class="result-head"><span class="dot ${a.status}"></span><span class="approach">${esc(a.approach)}</span>
+    <div class="result-head"><span class="dot ${a.status}" title="${esc(st(a.status))}"></span><span class="approach">${esc(a.approach)}</span>
       <span class="pill">${esc(providerName(a.provider))}${a.model ? " · " + esc(a.model) : ""}</span>
       ${a.url ? `<a style="margin-left:auto" href="${esc(a.url)}" target="_blank" rel="noopener" title="Abrir la conversación en el servicio">abrir ↗</a>` : ""}</div>
     ${badges ? `<div class="badges">${badges}</div>` : ""}
