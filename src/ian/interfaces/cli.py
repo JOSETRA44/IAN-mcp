@@ -249,6 +249,41 @@ def jobs(job_id: Annotated[str | None, typer.Argument()] = None) -> None:
 
 
 @app.command()
+def metrics(hours: Annotated[float, typer.Option(help="Window in hours.")] = 24,
+            as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
+    """Measured latency, success, errors and health per provider/model (from real turns)."""
+    from ian.container import metrics as metrics_service
+
+    rep = metrics_service().report(hours)
+    if as_json:
+        typer.echo(json.dumps(rep, ensure_ascii=False, indent=2))
+        return
+    t = rep["totals"]
+    if not t["turns"]:
+        typer.echo(f"No turns in the last {hours:g} h.")
+        return
+    rate = "-" if t["success_rate"] is None else f"{t['success_rate']:.0%}"
+    typer.echo(f"Last {hours:g} h: {t['sent']} sent, {t['failed']} failed, "
+               f"{t['cached']} from cache, success {rate}")
+
+    def s(v: float | None) -> str:
+        return "-" if v is None else f"{v:.1f}s"
+
+    typer.echo(f"\n{'provider':10} {'health':9} {'n':>4} {'ok%':>5} {'p50':>7} {'p95':>7}  "
+               "errors")
+    for m in rep["providers"]:
+        lat, sr = m["latency"], m["success_rate"]
+        errs = ", ".join(f"{k}x{v}" for k, v in m["errors"].items()) or "-"
+        typer.echo(f"{m['provider']:10} {m['health']:9} {lat['n']:>4} "
+                   f"{'-' if sr is None else f'{sr:.0%}':>5} {s(lat['p50']):>7} "
+                   f"{s(lat['p95']):>7}  {errs}")
+        for model, ls in m["models"].items():
+            typer.echo(f"  {model[:18]:18} {ls['n']:>4} {'':>5} {s(ls['p50']):>7} "
+                       f"{s(ls['p95']):>7}")
+    typer.echo("\np95 needs >= 5 samples; cached answers are excluded from latency.")
+
+
+@app.command()
 def ui(port: int = 8765, no_browser: Annotated[bool, typer.Option("--no-browser")] = False
        ) -> None:
     """Open the web workspace (tasks across several AIs). Local only (127.0.0.1)."""

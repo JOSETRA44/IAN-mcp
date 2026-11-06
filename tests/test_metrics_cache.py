@@ -93,3 +93,13 @@ async def test_cache_expires(tmp_path, vault):
     await asyncio.sleep(0.01)
     await svc.ask(AskRequest("fake", "q"))
     assert fake.calls == 2
+
+
+def test_judgements_count_only_what_people_marked():
+    class Src(_Src):
+        def verdicts_since(self, since):
+            return [("p", "A", "preferred"), ("p", "B", None), ("q", "A", "wrong")]
+
+    m = MetricsService(Src([]), clock=lambda: 2000)
+    assert m.judgements() == {"p": {"preferred": 1, "unrated": 1}, "q": {"wrong": 1}}
+    assert MetricsService(_Src([])).judgements() == {}

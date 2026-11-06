@@ -1,9 +1,13 @@
 /* IAN workspace UI. Presentation only: every action is an /api call to the same
-   application services the MCP tools and the CLI use. */
+   application services the MCP tools and the CLI use. Routing is hash based so
+   back/forward work and a task can be reopened from a link:
+     #/            composer for a new task      #/t/<id>   one task
+     #/obs         observability                 */
 "use strict";
 
 const TOKEN = document.querySelector('meta[name="ian-token"]').content;
-const S = { providers: [], workspaces: [], ws: null, tasks: [], task: null, poll: null };
+const S = { providers: [], workspaces: [], ws: null, tasks: [], task: null, poll: null,
+  archived: false, filter: "", obsHours: 24, obsFilter: { provider: "", status: "" } };
 const $ = (sel, el = document) => el.querySelector(sel);
 const view = $("#view");
 
@@ -16,16 +20,21 @@ const PRESETS = [
 ];
 const TOOLS = [["web_search", "Web"], ["image_generation", "Imagen"], ["deep_research", "Investigación"]];
 const STATUS = { done: "completada", running: "en curso", failed: "falló", partial: "parcial",
-  pending: "pendiente", interrupted: "interrumpida", draft: "borrador" };
+  pending: "pendiente", interrupted: "interrumpida", draft: "borrador", started: "sin cerrar",
+  cached: "caché" };
+const HEALTH = { ok: "operativo", degraded: "degradado", down: "caído", unknown: "sin datos" };
+const VERDICTS = [["preferred", "★", "Preferida"], ["useful", "✓", "Útil"], ["wrong", "✗", "Incorrecta"]];
 const st = s => STATUS[s] || s;
+const IS_MAC = /Mac/.test(navigator.platform);
+const MOD = IS_MAC ? "⌘" : "Ctrl";
 
 // ---------- helpers ----------
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 function h(html) { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstElementChild; }
-function toast(msg) {
-  const t = $("#toast"); t.textContent = msg; t.classList.add("show");
+function toast(msg, kind = "") {
+  const t = $("#toast"); t.textContent = msg; t.className = `toast show ${kind}`;
   clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove("show"), 4200);
 }
 async function api(path, opts = {}) {
@@ -44,12 +53,21 @@ async function api(path, opts = {}) {
 function ago(ts) {
   if (!ts) return "";
   const s = Math.max(0, Date.now() / 1000 - ts);
-  if (s < 60) return `${Math.round(s)} s`;
+  if (s < 60) return "ahora";
   if (s < 3600) return `${Math.round(s / 60)} min`;
   if (s < 86400) return `${Math.round(s / 3600)} h`;
   return new Date(ts * 1000).toLocaleDateString();
 }
+function dur(sec) {
+  if (sec == null || isNaN(sec)) return "–";
+  if (sec < 60) return `${sec < 10 ? sec.toFixed(1) : Math.round(sec)} s`;
+  const m = Math.floor(sec / 60), s = Math.round(sec % 60);
+  return `${m} min ${String(s).padStart(2, "0")} s`;
+}
+const pct = v => v == null ? "–" : `${Math.round(v * 100)} %`;
 function providerName(id) { return (S.providers.find(p => p.id === id) || {}).name || id; }
+function healthOf(id) { return ((S.providers.find(p => p.id === id) || {}).health) || { health: "unknown" }; }
+function words(text) { return (String(text || "").match(/\S+/g) || []).length; }
 
 // Minimal, safe markdown: escape first, then a few block/inline rules.
 function md(src) {
@@ -81,76 +99,156 @@ function md(src) {
   return out.join("").replace(/\u0000(\d+)\u0000/g, (_, i) => blocks[+i]);
 }
 
+// What the person can do about an error — by typed code, never by provider wording.
+function errorHelp(err, provider) {
+  const code = (err || {}).code || "";
+  const login = `ian login ${provider || ""}`.trim();
+  const map = {
+    not_logged_in: { title: "Sin sesión", act: "Inicia sesión una vez en una terminal:", cmd: login },
+    needs_user: { title: "La sesión necesita tu intervención", act: "Vuelve a iniciar sesión:", cmd: login },
+    session_stale: { title: "Sesión caducada", act: "IAN intentó renovarla. Si persiste:", cmd: login },
+    needs_mint: { title: "Sesión caducada", act: "Si persiste, vuelve a iniciar sesión:", cmd: login },
+    challenge: { title: "El sitio pide una verificación humana", act: "Abre el servicio en tu navegador, completa la verificación y reintenta." },
+    quota_exhausted: { title: "Cuota agotada", act: "Reintenta más tarde o asigna esta línea a otra IA." },
+    protocol_drift: { title: "El servicio cambió su formato", act: "IAN necesita una actualización para este proveedor. Prueba con otra IA." },
+    upstream_error: { title: "Error del servicio", act: "Suele ser transitorio: reintenta." },
+    timeout: { title: "Tiempo agotado", act: "Reintenta; si se repite, revisa Observabilidad." },
+    interrupted: { title: "Interrumpida", act: "El proceso que la ejecutaba terminó. Reintenta." },
+    capability_unsupported: { title: "Opción no disponible", act: "Quita la herramienta o el modelo no soportado y reintenta." },
+  };
+  return map[code] || { title: "Error", act: "Reintenta o prueba con otra IA." };
+}
+function errorBox(err, provider, retryAttr = "") {
+  const help = errorHelp(err, provider);
+  return `<div class="error-box">
+    <div class="error-title">${esc(help.title)} <span class="mono-chip">${esc(err.code || "error")}</span></div>
+    <div class="error-msg">${esc(err.message || "")}</div>
+    <div class="error-act">${esc(help.act)}${help.cmd ? ` <code class="copy" data-copy="${esc(help.cmd)}" title="Copiar">${esc(help.cmd)}</code>` : ""}</div>
+    ${err.hint && !help.cmd ? `<div class="error-hint">${esc(err.hint)}</div>` : ""}
+    ${retryAttr ? `<div style="margin-top:8px"><button class="btn small" ${retryAttr}>↻ Reintentar</button></div>` : ""}
+  </div>`;
+}
+
 // ---------- data ----------
 async function loadState() {
-  const st = await api("/api/state");
-  S.providers = st.providers; S.workspaces = st.workspaces;
-  if (!S.ws && S.workspaces.length) S.ws = S.workspaces[0].id;
+  const data = await api("/api/state");
+  S.providers = data.providers; S.workspaces = data.workspaces;
+  if (!S.ws || !S.workspaces.some(w => w.id === S.ws)) S.ws = (S.workspaces[0] || {}).id || null;
   renderProviders();
   await loadTasks();
 }
 async function loadTasks() {
-  S.tasks = S.ws ? (await api(`/api/workspaces/${S.ws}/tasks`)).tasks : [];
+  S.tasks = S.ws ? (await api(`/api/workspaces/${S.ws}/tasks${S.archived ? "?archived=1" : ""}`)).tasks : [];
   renderSidebar();
 }
 
 // ---------- sidebar ----------
+function healthDot(hh) { return `<span class="dot h-${esc(hh.health)}"></span>`; }
 function renderProviders() {
-  $("#providers").innerHTML = S.providers.map(p =>
-    `<span class="pill ${p.logged_in ? "blue" : ""}" title="${p.logged_in ? "sesión activa" : "sin sesión: ian login " + esc(p.id)}">
-       <span class="dot ${p.logged_in ? "done" : "pending"}"></span>${esc(p.name)}</span>`).join("");
+  $("#providers").innerHTML = S.providers.map(p => {
+    const hh = p.health || { health: "unknown" };
+    const tip = !p.logged_in ? `sin sesión: ian login ${p.id}`
+      : `${HEALTH[hh.health]} · ${hh.turns || 0} turnos en 24 h${hh.p50_s ? ` · p50 ${dur(hh.p50_s)}` : ""}`;
+    return `<a class="prov ${p.logged_in ? "" : "off"}" href="#/obs" title="${esc(tip)}">
+      ${p.logged_in ? healthDot(hh) : `<span class="dot pending"></span>`}
+      <span class="grow">${esc(p.name)}</span>
+      <span class="meta">${!p.logged_in ? "sin sesión" : hh.p50_s ? dur(hh.p50_s) : "–"}</span></a>`;
+  }).join("");
+  const worst = S.providers.filter(p => p.logged_in).map(p => (p.health || {}).health);
+  $("#nav-health").innerHTML = worst.includes("down") ? `<span class="dot h-down"></span>`
+    : worst.includes("degraded") ? `<span class="dot h-degraded"></span>` : "";
 }
 function renderSidebar() {
   $("#ws-list").innerHTML = S.workspaces.length ? S.workspaces.map(w =>
     `<button class="side-item ${w.id === S.ws ? "selected" : ""}" data-ws="${w.id}">
        <span class="label">${esc(w.name)}</span></button>`).join("")
-    : `<div class="empty">Sin workspaces</div>`;
-  $("#task-list").innerHTML = S.tasks.length ? S.tasks.map(t =>
-    `<button class="side-item ${S.task && S.task.id === t.id ? "selected" : ""}" data-task="${t.id}">
-       <span class="dot ${t.status}"></span><span class="label">${esc(t.title)}</span>
-       <span class="meta">${ago(t.updated_at)}</span></button>`).join("")
-    : `<div class="empty">${S.ws ? "Aún no hay tareas" : ""}</div>`;
+    : `<div class="empty small">Sin workspaces</div>`;
+  const f = S.filter.toLowerCase();
+  const list = S.tasks.filter(t => !f || t.title.toLowerCase().includes(f));
+  $("#task-list").innerHTML = list.length ? list.map(t =>
+    `<a class="side-item ${S.task && S.task.id === t.id ? "selected" : ""}" href="#/t/${t.id}">
+       <span class="dot ${t.status}" title="${esc(st(t.status))}"></span><span class="label">${esc(t.title)}</span>
+       <span class="meta">${ago(t.updated_at)}</span></a>`).join("")
+    : `<div class="empty small">${!S.ws ? "" : f ? "Sin coincidencias" : S.archived ? "Nada archivado" : "Aún no hay tareas"}</div>`;
+  $("#toggle-archived").textContent = S.archived ? "← Volver a activas" : "Ver archivadas";
+  document.querySelectorAll("[data-nav]").forEach(a => a.classList.toggle("active",
+    a.dataset.nav === (location.hash.startsWith("#/obs") ? "obs" : "tasks")));
 }
 document.addEventListener("click", e => {
-  const ws = e.target.closest("[data-ws]"), tk = e.target.closest("[data-task]");
-  if (ws) { S.ws = ws.dataset.ws; S.task = null; loadTasks().then(showComposer); }
-  if (tk) openTask(tk.dataset.task);
+  const ws = e.target.closest("[data-ws]");
+  if (ws) { S.ws = ws.dataset.ws; S.task = null; loadTasks().then(() => go("#/")); }
+  if (!e.target.closest(".menu")) document.querySelectorAll(".menu-pop").forEach(p => { p.hidden = true; });
+  const cp = e.target.closest("[data-copy]");
+  if (cp) navigator.clipboard.writeText(cp.dataset.copy).then(() => toast("Copiado"));
 });
 $("#new-ws").onclick = () => newWorkspace();
-$("#new-task").onclick = () => S.ws ? showComposer() : newWorkspace();
+$("#new-task").onclick = () => S.ws ? go("#/") : newWorkspace();
+$("#task-filter").oninput = e => { S.filter = e.target.value; renderSidebar(); };
+$("#toggle-archived").onclick = () => { S.archived = !S.archived; loadTasks(); };
 
+function modal(inner, onReady) {
+  const scrim = h(`<div class="modal-scrim"><div class="card modal"><div class="card-inner stack">${inner}</div></div></div>`);
+  document.body.appendChild(scrim);
+  const close = () => scrim.remove();
+  scrim.addEventListener("click", e => { if (e.target === scrim) close(); });
+  scrim.addEventListener("keydown", e => { if (e.key === "Escape") close(); });
+  onReady(scrim, close);
+  return scrim;
+}
 function newWorkspace() {
-  const scrim = h(`<div class="modal-scrim"><div class="card modal"><div class="card-inner stack">
-      <span class="mono-label">Nuevo workspace</span>
+  modal(`<span class="mono-label">Nuevo workspace</span>
       <input class="input" id="ws-name" placeholder="Nombre (p. ej. Tesis, Proyecto X)" />
       <textarea class="textarea" id="ws-desc" style="min-height:70px" placeholder="Descripción (opcional)"></textarea>
       <div class="row" style="justify-content:flex-end">
-        <button class="btn ghost" id="ws-cancel">Cancelar</button>
-        <button class="btn primary" id="ws-ok">Crear</button></div></div></div></div>`);
-  document.body.appendChild(scrim);
-  $("#ws-name", scrim).focus();
-  $("#ws-cancel", scrim).onclick = () => scrim.remove();
-  $("#ws-ok", scrim).onclick = async () => {
-    try {
-      const ws = await api("/api/workspaces", { method: "POST", body: { name: $("#ws-name", scrim).value, description: $("#ws-desc", scrim).value } });
-      scrim.remove(); S.ws = ws.id; await loadState(); showComposer();
-    } catch (err) { toast(err.message); }
-  };
+        <button class="btn ghost" data-close>Cancelar</button>
+        <button class="btn primary" id="ws-ok">Crear</button></div>`, (scrim, close) => {
+    $("#ws-name", scrim).focus();
+    $("[data-close]", scrim).onclick = close;
+    const ok = async () => {
+      try {
+        const ws = await api("/api/workspaces", { method: "POST", body: { name: $("#ws-name", scrim).value, description: $("#ws-desc", scrim).value } });
+        close(); S.ws = ws.id; await loadState(); go("#/");
+      } catch (err) { toast(err.message, "bad"); }
+    };
+    $("#ws-ok", scrim).onclick = ok;
+    $("#ws-name", scrim).onkeydown = e => { if (e.key === "Enter") ok(); };
+  });
 }
+function confirmBox(title, text, okLabel, onOk) {
+  modal(`<span class="mono-label">${esc(title)}</span><p class="body-copy" style="margin:0">${esc(text)}</p>
+    <div class="row" style="justify-content:flex-end"><button class="btn ghost" data-close>Cancelar</button>
+    <button class="btn danger" data-ok>${esc(okLabel)}</button></div>`, (scrim, close) => {
+    $("[data-close]", scrim).onclick = close;
+    const ok = $("[data-ok]", scrim); ok.focus();
+    ok.onclick = async () => { close(); await onOk(); };
+  });
+}
+
+// ---------- routing ----------
+function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
+function route() {
+  stopPoll();
+  const hsh = location.hash || "#/";
+  const m = hsh.match(/^#\/t\/([\w-]+)/);
+  if (m) openTask(m[1]);
+  else if (hsh.startsWith("#/obs")) { S.task = null; renderSidebar(); showObservability(); }
+  else { S.task = null; renderSidebar(); showComposer(); }
+}
+window.addEventListener("hashchange", route);
 
 // ---------- composer ----------
 const draft = { assignments: [], context: new Map() };
 
 function showComposer() {
-  stopPoll(); S.task = null; renderSidebar();
   if (!S.ws) { view.innerHTML = welcome(); $("#start").onclick = newWorkspace; return; }
   const logged = S.providers.filter(p => p.logged_in);
-  if (!draft.assignments.length) draft.assignments = logged.slice(0, 3).map((p, i) =>
-    ({ provider: p.id, approach: PRESETS[i % PRESETS.length][0], model: "", tools: [] }));
+  if (!draft.assignments.length) draft.assignments = logged.filter(p => healthOf(p.id).health !== "down")
+    .slice(0, 3).map((p, i) => ({ provider: p.id, approach: PRESETS[i % PRESETS.length][0], model: "", tools: [] }));
   const ws = S.workspaces.find(w => w.id === S.ws);
   view.innerHTML = `
     <div class="page-head"><div><span class="mono-label">${esc(ws ? ws.name : "")} · Nueva tarea</span>
       <h1>Coordina varias IA sobre una tarea</h1></div></div>
+    ${logged.length ? "" : `<div class="notice">Ninguna IA tiene sesión. Ejecuta <code class="copy" data-copy="ian login gemini">ian login gemini</code> (o chatgpt, claude) en una terminal y recarga.</div>`}
     <div class="stack">
       <div class="card"><div class="card-inner stack">
         <span class="mono-label">Tarea</span>
@@ -171,8 +269,8 @@ function showComposer() {
         <div class="ctx-results" id="ctx-results"></div>
       </div></div>
       <div class="row" style="justify-content:flex-end">
-        <span class="subtle" style="margin-right:auto">Cada IA trabaja en una conversación nueva e independiente.</span>
-        <button class="btn primary" id="t-run">Ejecutar con ${draft.assignments.length} IA</button>
+        <span class="subtle grow" id="estimate"></span>
+        <button class="btn primary" id="t-run">Ejecutar <kbd class="on-dark">${MOD}+↵</kbd></button>
       </div>
     </div>`;
   renderAssignments(); renderCtxChips();
@@ -184,12 +282,13 @@ function showComposer() {
   $("#ctx-go").onclick = searchContext;
   $("#ctx-q").onkeydown = e => { if (e.key === "Enter") searchContext(); };
   $("#t-run").onclick = runDraft;
+  $("#t-brief").focus();
 }
 function welcome() {
   return `<div class="page-head"><div><span class="mono-label">Bienvenido</span><h1>Workspaces de colaboración entre IA</h1></div></div>
     <div class="card"><div class="card-inner stack">
       <p class="body-copy">Crea un workspace para agrupar tareas. Cada tarea se envía a varias IA con enfoques distintos;
-      puedes supervisarlas, comparar resultados, pedir una revisión cruzada o una síntesis, y continuar el trabajo más tarde —
+      puedes supervisarlas, comparar resultados, marcar la mejor, pedir una revisión cruzada o una síntesis, y continuar el trabajo más tarde —
       también desde agentes CLI vía MCP.</p>
       <div><button class="btn primary" id="start">Crear workspace</button></div></div></div>`;
 }
@@ -199,26 +298,42 @@ async function modelsOf(pid) {
   if (!catalogs[pid]) catalogs[pid] = api(`/api/catalog/${pid}`).then(c => c.models || []).catch(() => []);
   return catalogs[pid];
 }
+function providerOption(p, selected) {
+  const hh = p.health || {};
+  const tag = hh.health === "down" ? " · caído" : hh.health === "degraded" ? " · degradado" : hh.p50_s ? ` · ~${dur(hh.p50_s)}` : "";
+  return `<option value="${p.id}" ${selected ? "selected" : ""}>${esc(p.name)}${tag}</option>`;
+}
+function renderEstimate() {
+  const el = $("#estimate"); if (!el) return;
+  const p50s = draft.assignments.map(a => healthOf(a.provider).p50_s).filter(Boolean);
+  const down = draft.assignments.filter(a => healthOf(a.provider).health === "down").map(a => providerName(a.provider));
+  el.innerHTML = [
+    `Cada IA trabaja en una conversación nueva e independiente.`,
+    p50s.length ? `Tiempo típico ≈ ${dur(Math.max(...p50s))} <span class="subtle-2">(p50 de las últimas 24 h, en paralelo)</span>` : "",
+    down.length ? `<span class="warn-text">${esc(down.join(", "))}: fallos recientes</span>` : "",
+  ].filter(Boolean).join(" · ");
+}
 function renderAssignments() {
   const box = $("#asg-rows"); if (!box) return;
   const logged = S.providers.filter(p => p.logged_in);
   box.innerHTML = "";
   draft.assignments.forEach((a, i) => {
     const caps = capsOf(a.provider);
-    const row = h(`<div class="stack" style="gap:6px"><div class="asg-row">
-      <select class="select" data-k="provider">${logged.map(p => `<option value="${p.id}" ${p.id === a.provider ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
-      <input class="input" data-k="approach" list="approach-presets" value="${esc(a.approach)}" placeholder="Enfoque o rol (elige o escribe)" />
-      <select class="select" data-k="model"><option value="">Modelo por defecto</option></select>
-      <div class="row">${TOOLS.filter(([t]) => caps[t] && caps[t] !== "unsupported").map(([t, label]) =>
-        `<span class="pill chip-btn ${a.tools.includes(t) ? "on" : ""}" data-tool="${t}">${label}</span>`).join("")}</div>
-      <button class="icon-btn" data-rm title="Quitar">×</button></div></div>`);
+    const row = h(`<div class="asg-row">
+      <span class="asg-n">${i + 1}</span>
+      <select class="select" data-k="provider" aria-label="IA">${logged.map(p => providerOption(p, p.id === a.provider)).join("")}</select>
+      <input class="input" data-k="approach" list="approach-presets" value="${esc(a.approach)}" placeholder="Enfoque o rol (elige o escribe)" aria-label="Enfoque" />
+      <select class="select" data-k="model" aria-label="Modelo"><option value="">Modelo por defecto</option></select>
+      <div class="row tight">${TOOLS.filter(([t]) => caps[t] && caps[t] !== "unsupported").map(([t, label]) =>
+        `<button class="pill chip-btn ${a.tools.includes(t) ? "on" : ""}" data-tool="${t}" aria-pressed="${a.tools.includes(t)}">${label}</button>`).join("")}</div>
+      <button class="icon-btn" data-rm title="Quitar" aria-label="Quitar">×</button></div>`);
     row.querySelector('[data-k="provider"]').onchange = e => { a.provider = e.target.value; a.model = ""; a.tools = []; renderAssignments(); };
     row.querySelector('[data-k="approach"]').oninput = e => { a.approach = e.target.value; };
     const sel = row.querySelector('[data-k="model"]');
     sel.onchange = e => { a.model = e.target.value; };
     modelsOf(a.provider).then(models => {
       sel.innerHTML = `<option value="">Modelo por defecto</option>` + models.map(m =>
-        `<option value="${esc(m.id)}" ${m.id === a.model ? "selected" : ""}>${esc(m.label)}${m.label !== m.id ? " · " + esc(m.id) : ""}</option>`).join("");
+        `<option value="${esc(m.id)}" ${m.id === a.model ? "selected" : ""}>${esc(m.label || m.id)}${m.label && m.label !== m.id ? " · " + esc(m.id) : ""}</option>`).join("");
     });
     row.querySelectorAll("[data-tool]").forEach(c => c.onclick = () => {
       const t = c.dataset.tool; a.tools = a.tools.includes(t) ? a.tools.filter(x => x !== t) : [...a.tools, t]; renderAssignments();
@@ -226,7 +341,9 @@ function renderAssignments() {
     row.querySelector("[data-rm]").onclick = () => { draft.assignments.splice(i, 1); renderAssignments(); };
     box.appendChild(row);
   });
-  const run = $("#t-run"); if (run) run.textContent = `Ejecutar con ${draft.assignments.length} IA`;
+  const run = $("#t-run");
+  if (run) { run.innerHTML = `Ejecutar con ${draft.assignments.length} IA <kbd class="on-dark">${MOD}+↵</kbd>`; run.disabled = !draft.assignments.length; }
+  renderEstimate();
 }
 async function searchContext() {
   const q = $("#ctx-q").value.trim(); if (!q) return;
@@ -235,17 +352,17 @@ async function searchContext() {
     const { results } = await api(`/api/context?q=${encodeURIComponent(q)}`);
     box.innerHTML = results.length ? "" : `<div class="empty">Nada relevante en tus conversaciones.</div>`;
     results.forEach(r => {
-      const el = h(`<div class="ctx-item ${draft.context.has(r.conversation_id) ? "on" : ""}">
-        <span class="dot ${r.origin === "ian" ? "done" : "pending"}"></span>
+      const el = h(`<button class="ctx-item ${draft.context.has(r.conversation_id) ? "on" : ""}">
+        <span class="dot ${r.origin === "ian" ? "done" : "pending"}" title="${r.origin === "ian" ? "creada por IAN" : "chat tuyo"}"></span>
         <div class="grow"><strong>${esc(r.title)}</strong> <span class="pill">${esc(providerName(r.provider))} · ${esc(r.updated)}</span>
-        <small>${esc((r.snippets[0] || {}).text || "")}</small></div></div>`);
+        <small>${esc((r.snippets[0] || {}).text || "")}</small></div></button>`);
       el.onclick = () => {
         draft.context.has(r.conversation_id) ? draft.context.delete(r.conversation_id) : draft.context.set(r.conversation_id, r.title);
         el.classList.toggle("on"); renderCtxChips();
       };
       box.appendChild(el);
     });
-  } catch (err) { box.innerHTML = ""; toast(err.message); }
+  } catch (err) { box.innerHTML = ""; toast(err.message, "bad"); }
 }
 function renderCtxChips() {
   const box = $("#ctx-chips"); if (!box) return;
@@ -253,7 +370,7 @@ function renderCtxChips() {
 }
 async function runDraft() {
   const brief = $("#t-brief").value.trim();
-  if (!brief) return toast("Describe la tarea primero.");
+  if (!brief) { $("#t-brief").focus(); return toast("Describe la tarea primero."); }
   if (!draft.assignments.length) return toast("Añade al menos una IA.");
   $("#t-run").disabled = true;
   try {
@@ -263,18 +380,24 @@ async function runDraft() {
       assignments: draft.assignments.map(a => ({ provider: a.provider, approach: a.approach, model: a.model || null, tools: a.tools })),
     }});
     draft.assignments = []; draft.context.clear();
-    await loadTasks(); openTask(task.id);
-  } catch (err) { toast(err.message); $("#t-run").disabled = false; }
+    S.archived = false; await loadTasks(); go(`#/t/${task.id}`);
+  } catch (err) { toast(err.message, "bad"); $("#t-run").disabled = false; }
 }
 
 // ---------- task view ----------
+const prefs = { layout: (() => { try { return localStorage.getItem("ian.layout") || "grid"; } catch { return "grid"; } })() };
 function stopPoll() { clearTimeout(S.poll); S.poll = null; }
-async function openTask(id) {
+async function openTask(id, { keepScroll = false } = {}) {
   stopPoll();
-  try { S.task = await api(`/api/tasks/${id}`); } catch (err) { return toast(err.message); }
+  const y = document.querySelector(".main").scrollTop;
+  try { S.task = await api(`/api/tasks/${id}`); }
+  catch (err) { view.innerHTML = `<div class="empty">No se encontró la tarea.<br><a href="#/">Volver</a></div>`; return toast(err.message, "bad"); }
+  if (S.task.workspace_id !== S.ws) { S.ws = S.task.workspace_id; await loadTasks(); }
+  if (S.task.archived !== S.archived) { S.archived = S.task.archived; await loadTasks(); }
   renderSidebar(); renderTask();
+  if (keepScroll) document.querySelector(".main").scrollTop = y;
   const busy = S.task.status === "running" || (S.task.synthesis || {}).status === "running";
-  if (busy) S.poll = setTimeout(() => openTask(id), 2500);
+  if (busy) S.poll = setTimeout(() => openTask(id, { keepScroll: true }), 2500);
   else loadTasks();
 }
 function badge(k, v) {
@@ -283,33 +406,50 @@ function badge(k, v) {
   if (Array.isArray(v)) return `<span class="pill">${esc(k)}: ${esc(v.join(", "))}</span>`;
   return `<span class="pill">${esc(k)}: ${esc(v)}</span>`;
 }
+function timer(a) {
+  if (a.status === "running" && a.started_at) return `<span class="timer live" data-since="${a.started_at}">${dur(Date.now() / 1000 - a.started_at)}</span>`;
+  if (a.started_at && a.finished_at) return `<span class="timer">${dur(a.finished_at - a.started_at)}</span>`;
+  return "";
+}
 function renderTask() {
   const t = S.task, done = t.assignments.filter(a => a.status === "done");
   const pending = t.assignments.filter(a => !["done", "running"].includes(a.status));
   const logged = S.providers.filter(p => p.logged_in);
+  const running = t.assignments.filter(a => a.status === "running").length;
+  const preferred = t.assignments.find(a => a.verdict === "preferred");
   view.innerHTML = `
     <div class="page-head"><div>
-      <span class="mono-label">Tarea · ${esc(t.id)}</span><h1>${esc(t.title)}</h1></div>
-      <div class="row"><span class="pill ${t.status === "running" ? "blue" : ""}"><span class="dot ${t.status}"></span>${esc(st(t.status))}</span>
-        <span class="pill">${t.assignments.length} IA · ${ago(t.created_at)}</span></div></div>
+      <span class="mono-label">Tarea · ${esc(t.id)}${t.archived ? " · archivada" : ""}</span><h1>${esc(t.title)}</h1></div>
+      <div class="row"><span class="pill ${t.status === "running" ? "blue" : ""}"><span class="dot ${t.status}"></span>${esc(st(t.status))}${running ? ` · ${running}/${t.assignments.length}` : ""}</span>
+        <span class="pill" title="${new Date(t.created_at * 1000).toLocaleString()}">${t.assignments.length} IA · creada hace ${ago(t.created_at)}</span>
+        <div class="menu"><button class="icon-btn" id="more" aria-haspopup="true" aria-label="Más acciones">⋯</button>
+          <div class="menu-pop" id="more-pop" hidden>
+            <button data-act="dup">Duplicar como borrador</button>
+            <button data-act="archive">${t.archived ? "Restaurar" : "Archivar"}</button>
+            <button data-act="delete" class="danger-text">Eliminar…</button></div></div></div></div>
     <div class="stack">
       <div class="card"><div class="card-inner">
-        <details ${t.status === "running" ? "" : ""}><summary class="mono-label" style="cursor:pointer">Brief${t.context_from.length ? ` · ${t.context_from.length} contexto(s)` : ""}</summary>
+        <details><summary class="mono-label" style="cursor:pointer">Brief${t.context_from.length ? ` · ${t.context_from.length} contexto(s)` : ""}</summary>
           <div class="md" style="margin-top:10px">${md(t.brief)}</div>
           ${t.context_from.map(c => `<span class="pill">${esc(c)}</span>`).join(" ")}</details></div></div>
       <div class="toolbar">
-        ${pending.length ? `<button class="btn" id="re-run">Ejecutar pendientes (${pending.length})</button>` : ""}
+        ${pending.length ? `<button class="btn" id="re-run">↻ Ejecutar pendientes (${pending.length})</button>` : ""}
         <button class="btn" id="review" ${done.length < 2 || t.status === "running" ? "disabled" : ""} title="Cada IA revisa críticamente el trabajo de las demás (anónimo por enfoque) y mejora el suyo">Revisión cruzada</button>
-        <span class="row" style="gap:6px"><select class="select" id="syn-p" style="width:auto">${logged.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join("")}</select>
+        <span class="row tight"><select class="select" id="syn-p" style="width:auto" aria-label="IA que sintetiza">${logged.map(p => providerOption(p, preferred && p.id === preferred.provider)).join("")}</select>
         <button class="btn primary" id="synth" ${!done.length || t.status === "running" ? "disabled" : ""}>Sintetizar</button></span>
-        <button class="btn ghost" id="dup" title="Nueva tarea con el mismo brief">Duplicar como borrador</button>
+        <span class="grow"></span>
+        <div class="seg" role="group" aria-label="Disposición">
+          <button class="${prefs.layout === "grid" ? "on" : ""}" data-layout="grid" title="Columnas para comparar">▥</button>
+          <button class="${prefs.layout === "list" ? "on" : ""}" data-layout="list" title="Una debajo de otra">☰</button></div>
       </div>
       ${synthesisCard(t.synthesis)}
-      <div class="results">${t.assignments.map(resultCard).join("")}</div>
+      <div class="results ${prefs.layout}">${t.assignments.map(resultCard).join("")}</div>
+      ${done.length >= 2 && !preferred ? `<p class="subtle center">¿Cuál respuesta te sirvió más? Márcala con ★: IAN usa estas valoraciones para medir qué IA rinde mejor para ti.</p>` : ""}
       <div class="card"><div class="card-inner"><details><summary class="mono-label" style="cursor:pointer">Trazabilidad · ${t.trace.length} turnos</summary>
-        <table class="trace" style="margin-top:10px"><thead><tr><th>Hora</th><th>IA</th><th>Propósito</th><th>Origen</th><th>Estado</th><th>Conversación</th><th>Prompt #</th></tr></thead>
+        <table class="trace" style="margin-top:10px"><thead><tr><th>Hora</th><th>IA</th><th>Propósito</th><th>Origen</th><th>Estado</th><th>Duración</th><th>Conversación</th><th>Prompt #</th></tr></thead>
         <tbody>${t.trace.map(r => `<tr><td>${new Date(r.started_at * 1000).toLocaleTimeString()}</td><td>${esc(providerName(r.provider))}</td>
-          <td>${esc(r.purpose)}</td><td>${esc(r.origin)}</td><td>${esc(st(r.status))}${r.error_code ? " · " + esc(r.error_code) : ""}</td>
+          <td>${esc(r.purpose)}</td><td>${esc(r.origin)}</td><td><span class="dot ${r.status}"></span> ${esc(st(r.status))}${r.error_code ? " · " + esc(r.error_code) : ""}</td>
+          <td>${r.finished_at ? dur(r.finished_at - r.started_at) : "–"}</td>
           <td>${esc((r.conversation_id || "").slice(0, 28))}</td><td>${esc(r.prompt_digest.slice(0, 8))}</td></tr>`).join("")}</tbody></table>
         <p class="subtle" style="font-size:12px">Cada fila es un turno enviado por IAN con su motivo. Dos filas con el mismo <em>prompt #</em> y propósito indicarían una duplicación.</p>
       </details></div></div>
@@ -319,10 +459,14 @@ function renderTask() {
 function synthesisCard(s) {
   if (!s) return "";
   const body = s.status === "running" ? `<div class="skeleton"></div><div class="skeleton" style="width:80%"></div><div class="skeleton" style="width:60%"></div>`
-    : s.status === "failed" ? `<div class="error-box">${esc((s.error || {}).message || "falló")}</div>` : `<div class="md">${md(s.text)}</div>`;
-  return `<div class="card"><div class="card-inner"><div class="result-head"><span class="dot ${s.status}"></span>
-    <span class="approach">Síntesis</span><span class="pill">${esc(providerName(s.provider))}</span>
-    ${s.url ? `<a style="margin-left:auto" href="${esc(s.url)}" target="_blank" rel="noopener">abrir ↗</a>` : ""}</div>${body}</div></div>`;
+    : s.status === "failed" ? errorBox(s.error || {}, s.provider) : `<div class="md">${md(s.text)}</div>`;
+  const t = s.status === "running" && s.started_at ? `<span class="timer live" data-since="${s.started_at}"></span>`
+    : s.started_at && s.finished_at ? `<span class="timer">${dur(s.finished_at - s.started_at)}</span>` : "";
+  return `<div class="card synth"><div class="card-inner"><div class="result-head"><span class="dot ${s.status}"></span>
+    <span class="approach">Síntesis</span><span class="pill">${esc(providerName(s.provider))}</span>${t}
+    <span class="grow"></span>
+    ${s.text ? `<button class="icon-btn" data-copy="${esc(s.text)}" title="Copiar" aria-label="Copiar">⧉</button>` : ""}
+    ${s.url ? `<a href="${esc(s.url)}" target="_blank" rel="noopener">abrir ↗</a>` : ""}</div>${body}</div></div>`;
 }
 function resultCard(a) {
   const badges = Object.entries(a.applied || {}).map(([k, v]) => badge(k, v)).join("");
@@ -330,38 +474,158 @@ function resultCard(a) {
     `<img alt="artefacto" src="/artifact?path=${encodeURIComponent(x.path)}&t=${encodeURIComponent(TOKEN)}" />`).join("");
   let body;
   if (a.status === "running") body = `<div class="skeleton"></div><div class="skeleton" style="width:85%"></div><div class="skeleton" style="width:65%"></div>`;
-  else if (a.error) body = `<div class="error-box">${esc(a.error.message || a.error.code)}${a.error.hint ? `<br><small>${esc(a.error.hint)}</small>` : ""}</div>`;
+  else if (a.error) body = errorBox(a.error, a.provider, `data-rerun="${a.id}"`);
+  else if (a.status === "pending") body = `<div class="empty small">Pendiente de ejecutar.</div>`;
   else body = `<div class="md">${md(a.result)}${arts}</div>`;
   const older = (a.history || []).slice(0, -1);
-  return `<div class="card" data-asg="${a.id}"><div class="card-inner">
+  const finished = a.status === "done";
+  return `<div class="card result ${a.verdict ? "v-" + a.verdict : ""}" data-asg="${a.id}"><div class="card-inner">
     <div class="result-head"><span class="dot ${a.status}" title="${esc(st(a.status))}"></span><span class="approach">${esc(a.approach)}</span>
-      <span class="pill">${esc(providerName(a.provider))}${a.model ? " · " + esc(a.model) : ""}</span>
-      ${a.url ? `<a style="margin-left:auto" href="${esc(a.url)}" target="_blank" rel="noopener" title="Abrir la conversación en el servicio">abrir ↗</a>` : ""}</div>
+      <span class="pill">${esc(providerName(a.provider))}${a.model ? " · " + esc(a.model) : ""}</span>${timer(a)}
+      <span class="grow"></span>
+      ${finished ? `<button class="icon-btn" data-copy="${esc(a.result || "")}" title="Copiar respuesta" aria-label="Copiar">⧉</button>
+        <button class="icon-btn" data-rerun="${a.id}" title="Regenerar en una conversación nueva" aria-label="Regenerar">↻</button>` : ""}
+      ${a.url ? `<a href="${esc(a.url)}" target="_blank" rel="noopener" title="Abrir la conversación en el servicio">abrir ↗</a>` : ""}</div>
     ${badges ? `<div class="badges">${badges}</div>` : ""}
     ${body}
-    ${older.length ? `<div class="history">${older.map((x, i) => `<details><summary>Turno ${i + 1} · ${esc(x.kind)}${x.prompt ? " — " + esc(String(x.prompt).slice(0, 60)) : ""}</summary><div class="md">${md(x.result)}</div></details>`).join("")}</div>` : ""}
-    ${a.conversation_id && a.status !== "running" ? `<div class="continue"><input class="input grow" data-cont placeholder="Continuar esta línea de trabajo…" />
+    ${finished ? `<div class="result-foot"><span class="subtle-2">${words(a.result)} palabras${a.turns > 1 ? ` · ${a.turns} turnos` : ""}</span><span class="grow"></span>
+      <div class="verdicts" role="group" aria-label="Valoración">${VERDICTS.map(([v, ico, label]) =>
+        `<button class="vbtn ${a.verdict === v ? "on" : ""} ${v}" data-verdict="${v}" title="${label}" aria-pressed="${a.verdict === v}">${ico} <span>${label}</span></button>`).join("")}</div></div>` : ""}
+    ${older.length ? `<div class="history">${older.map((x, i) => `<details><summary>Turno ${i + 1} · ${esc(x.kind)}${x.prompt ? " — " + esc(String(x.prompt).slice(0, 60)) : ""}${x.elapsed_s ? " · " + dur(x.elapsed_s) : ""}</summary><div class="md">${md(x.result)}</div></details>`).join("")}</div>` : ""}
+    ${a.conversation_id && a.status !== "running" ? `<div class="continue"><input class="input grow" data-cont placeholder="Continuar esta línea de trabajo…  (Enter)" />
       <button class="btn" data-send>Enviar</button></div>` : ""}
   </div></div>`;
 }
 function bindTask() {
   const t = S.task;
-  const act = async (fn, msg) => { try { await fn(); if (msg) toast(msg); openTask(t.id); } catch (err) { toast(err.message); } };
+  const act = async (fn, msg) => { try { await fn(); if (msg) toast(msg); openTask(t.id, { keepScroll: true }); } catch (err) { toast(err.message, "bad"); } };
   const rr = $("#re-run"); if (rr) rr.onclick = () => act(() => api(`/api/tasks/${t.id}/run`, { method: "POST" }), "Ejecutando…");
   $("#review").onclick = () => act(() => api(`/api/tasks/${t.id}/review`, { method: "POST" }), "Revisión cruzada en curso");
   $("#synth").onclick = () => act(() => api(`/api/tasks/${t.id}/synthesize`, { method: "POST", body: { provider: $("#syn-p").value } }), "Sintetizando…");
-  $("#dup").onclick = () => {
+  document.querySelectorAll("[data-layout]").forEach(b => b.onclick = () => {
+    prefs.layout = b.dataset.layout; try { localStorage.setItem("ian.layout", prefs.layout); } catch { /* optional */ }
+    renderTask();
+  });
+  const pop = $("#more-pop");
+  $("#more").onclick = () => { pop.hidden = !pop.hidden; };
+  pop.querySelector('[data-act="dup"]').onclick = () => {
     draft.assignments = t.assignments.map(a => ({ provider: a.provider, approach: a.approach, model: a.model || "", tools: [...a.tools] }));
-    showComposer(); $("#t-title").value = t.title + " (v2)"; $("#t-brief").value = t.brief;
+    go("#/"); setTimeout(() => { $("#t-title").value = t.title + " (v2)"; $("#t-brief").value = t.brief; }, 0);
   };
+  pop.querySelector('[data-act="archive"]').onclick = () => act(
+    () => api(`/api/tasks/${t.id}/archive`, { method: "POST", body: { archived: !t.archived } }),
+    t.archived ? "Tarea restaurada" : "Tarea archivada");
+  pop.querySelector('[data-act="delete"]').onclick = () => confirmBox("Eliminar tarea",
+    "Se borran la tarea y sus resultados de IAN. Las conversaciones siguen en cada servicio y el registro de turnos se conserva.",
+    "Eliminar", async () => {
+      try { await api(`/api/tasks/${t.id}`, { method: "DELETE" }); toast("Tarea eliminada"); await loadTasks(); go("#/"); }
+      catch (err) { toast(err.message, "bad"); }
+    });
+  document.querySelectorAll("[data-rerun]").forEach(b => b.onclick = () =>
+    act(() => api(`/api/tasks/${t.id}/assignments/${b.dataset.rerun}/rerun`, { method: "POST" }), "Ejecutando de nuevo…"));
   document.querySelectorAll("[data-asg]").forEach(card => {
+    const id = card.dataset.asg, a = t.assignments.find(x => x.id === id);
+    card.querySelectorAll("[data-verdict]").forEach(b => b.onclick = () => {
+      const v = b.dataset.verdict === a.verdict ? null : b.dataset.verdict;
+      act(() => api(`/api/tasks/${t.id}/assignments/${id}/verdict`, { method: "POST", body: { verdict: v } }));
+    });
     const send = card.querySelector("[data-send]"); if (!send) return;
     const input = card.querySelector("[data-cont]");
-    const go = () => { const prompt = input.value.trim(); if (!prompt) return;
-      act(() => api(`/api/tasks/${t.id}/assignments/${card.dataset.asg}/continue`, { method: "POST", body: { prompt } })); };
-    send.onclick = go; input.onkeydown = e => { if (e.key === "Enter") go(); };
+    const goSend = () => { const prompt = input.value.trim(); if (!prompt) return;
+      act(() => api(`/api/tasks/${t.id}/assignments/${id}/continue`, { method: "POST", body: { prompt } })); };
+    send.onclick = goSend; input.onkeydown = e => { if (e.key === "Enter") goSend(); };
   });
 }
 
+// ---------- observability ----------
+async function showObservability() {
+  view.innerHTML = `<div class="page-head"><div><span class="mono-label">Observabilidad</span><h1>Rendimiento medido</h1></div></div>
+    <div class="stack"><div class="skeleton" style="height:70px"></div><div class="skeleton" style="height:180px"></div></div>`;
+  let r;
+  try { r = await api(`/api/metrics?hours=${S.obsHours}`); }
+  catch (err) { view.innerHTML = `<div class="empty">No se pudieron leer las métricas.</div>`; return toast(err.message, "bad"); }
+  if (!location.hash.startsWith("#/obs")) return;
+  const t = r.totals, win = S.obsHours;
+  const winLabel = { 24: "24 h", 168: "7 días", 720: "30 días" }[win];
+  const kpi = (label, value, sub = "") => `<div class="kpi"><span class="mono-label">${label}</span><div class="kpi-v">${value}</div><div class="subtle-2">${sub}</div></div>`;
+  const rec = r.recent.filter(x => (!S.obsFilter.provider || x.provider === S.obsFilter.provider) &&
+    (!S.obsFilter.status || x.status === S.obsFilter.status));
+  const judg = Object.entries(r.judgements || {});
+  view.innerHTML = `
+    <div class="page-head"><div><span class="mono-label">Observabilidad · últimas ${winLabel}</span><h1>Rendimiento medido</h1></div>
+      <div class="row"><div class="seg" role="group" aria-label="Ventana">${[[24, "24 h"], [168, "7 d"], [720, "30 d"]].map(([hh, l]) =>
+        `<button class="${hh === win ? "on" : ""}" data-win="${hh}">${l}</button>`).join("")}</div>
+        <button class="btn small" id="obs-refresh">↻ Actualizar</button></div></div>
+    ${t.turns ? "" : `<div class="notice">No hay turnos registrados en esta ventana. Las cifras aparecen cuando IAN envía preguntas (UI, CLI o MCP).</div>`}
+    <div class="stack">
+      <div class="kpis">
+        ${kpi("Turnos enviados", t.sent, `${t.failed} con error`)}
+        ${kpi("Tasa de éxito", pct(t.success_rate), "enviados que terminaron bien")}
+        ${kpi("Desde caché", t.cached, "preguntas repetidas sin coste")}
+        ${kpi("IA con datos", r.providers.length, `${r.providers.filter(p => p.health === "ok").length} operativas`)}
+      </div>
+      <div class="card"><div class="card-inner">
+        <div class="row" style="margin-bottom:8px"><span class="mono-label grow">Por proveedor y modelo</span></div>
+        <div class="table-wrap"><table class="trace data">
+          <thead><tr><th>IA / modelo</th><th>Salud</th><th class="num">Turnos</th><th class="num">Éxito</th><th class="num">p50</th><th class="num">p95</th><th class="num">Media</th><th>Errores</th><th>Herramientas</th><th>Último OK</th></tr></thead>
+          <tbody>${r.providers.map(p => `
+            <tr class="prow"><td><strong>${esc(providerName(p.provider))}</strong></td>
+              <td><span class="health h-${p.health}">${healthDot({ health: p.health })} ${HEALTH[p.health]}</span>${p.consecutive_failures ? ` <span class="subtle-2">${p.consecutive_failures} seguidos</span>` : ""}</td>
+              <td class="num">${p.done + p.failed}${p.cached ? ` <span class="subtle-2">+${p.cached}c</span>` : ""}</td>
+              <td class="num">${pct(p.success_rate)}</td><td class="num">${dur(p.latency.p50)}</td>
+              <td class="num">${p.latency.p95 == null ? `<span class="subtle-2" title="se necesitan ≥ 5 muestras">n<5</span>` : dur(p.latency.p95)}</td>
+              <td class="num">${dur(p.latency.mean)}</td>
+              <td>${Object.entries(p.errors).map(([k, v]) => `<span class="pill bad">${esc(k)} ×${v}</span>`).join(" ") || "–"}</td>
+              <td>${Object.entries(p.tools).map(([k, v]) => `<span class="pill">${esc(k)} ×${v}</span>`).join(" ") || "–"}</td>
+              <td>${p.last_ok_at ? ago(p.last_ok_at) : "–"}</td></tr>
+            ${Object.entries(p.models).filter(([m]) => Object.keys(p.models).length > 1 || m !== "(default)").map(([m, ls]) => `<tr class="mrow"><td>↳ ${esc(m)}</td><td></td><td class="num">${ls.n}</td><td></td>
+              <td class="num">${dur(ls.p50)}</td><td class="num">${ls.p95 == null ? "–" : dur(ls.p95)}</td><td class="num">${dur(ls.mean)}</td><td colspan="3"></td></tr>`).join("")}`).join("")
+            || `<tr><td colspan="10" class="empty small">Sin datos.</td></tr>`}</tbody></table></div>
+        <p class="subtle footnote">Latencia = desde el envío hasta la respuesta completa, solo turnos enviados (la caché se cuenta aparte). p95 se muestra con ≥ 5 muestras. Salud: <em>caído</em> = 3 fallos seguidos; <em>degradado</em> = el último falló o éxito &lt; 80 %.</p>
+      </div></div>
+      <div class="card"><div class="card-inner">
+        <span class="mono-label">Valoración humana de resultados · 30 días</span>
+        ${judg.length ? `<div class="table-wrap"><table class="trace data" style="margin-top:8px"><thead><tr><th>IA</th><th class="num">★ Preferida</th><th class="num">✓ Útil</th><th class="num">✗ Incorrecta</th><th class="num">Sin valorar</th><th class="num">% preferida</th></tr></thead>
+          <tbody>${judg.map(([pid, c]) => { const rated = (c.preferred || 0) + (c.useful || 0) + (c.wrong || 0);
+            return `<tr><td><strong>${esc(providerName(pid))}</strong></td><td class="num">${c.preferred || 0}</td><td class="num">${c.useful || 0}</td><td class="num">${c.wrong || 0}</td><td class="num">${c.unrated || 0}</td>
+            <td class="num">${rated ? pct((c.preferred || 0) / rated) : "–"}</td></tr>`; }).join("")}</tbody></table></div>
+          <p class="subtle footnote">Solo cuenta lo que marcaste en las tareas. Con pocas valoraciones, no saques conclusiones.</p>`
+          : `<p class="subtle">Aún no hay valoraciones. Marca ★ la mejor respuesta de una tarea para empezar a medir calidad, no solo velocidad.</p>`}
+      </div></div>
+      <div class="card"><div class="card-inner">
+        <div class="row" style="margin-bottom:8px"><span class="mono-label grow">Turnos recientes</span>
+          <select class="select small" id="f-prov" aria-label="Filtrar IA"><option value="">Todas las IA</option>${r.providers.map(p => `<option value="${p.provider}" ${S.obsFilter.provider === p.provider ? "selected" : ""}>${esc(providerName(p.provider))}</option>`).join("")}</select>
+          <select class="select small" id="f-status" aria-label="Filtrar estado"><option value="">Todos</option>${["done", "failed", "cached", "started"].map(s => `<option value="${s}" ${S.obsFilter.status === s ? "selected" : ""}>${st(s)}</option>`).join("")}</select></div>
+        <div class="table-wrap"><table class="trace data"><thead><tr><th>Hora</th><th>IA</th><th>Modelo</th><th>Propósito</th><th>Origen</th><th>Estado</th><th class="num">Duración</th><th>Vía</th><th>Tarea</th></tr></thead>
+          <tbody>${rec.map(x => `<tr><td title="${new Date(x.started_at * 1000).toLocaleString()}">${new Date(x.started_at * 1000).toLocaleTimeString()}</td>
+            <td>${esc(providerName(x.provider))}</td><td>${esc(x.model || "–")}</td><td>${esc(x.purpose)}</td><td>${esc(x.origin)}</td>
+            <td><span class="dot ${x.status}"></span> ${esc(st(x.status))}${x.error_code ? ` · <span class="bad-text">${esc(x.error_code)}</span>` : ""}</td>
+            <td class="num">${x.elapsed_s == null ? "–" : dur(x.elapsed_s)}</td><td>${esc(x.rung || "–")}${x.tools ? " · " + esc(x.tools) : ""}</td>
+            <td>${x.task_id ? `<a href="#/t/${esc(x.task_id)}">abrir</a>` : "–"}</td></tr>`).join("")
+            || `<tr><td colspan="9" class="empty small">Sin turnos con este filtro.</td></tr>`}</tbody></table></div>
+      </div></div>
+    </div>`;
+  document.querySelectorAll("[data-win]").forEach(b => b.onclick = () => { S.obsHours = +b.dataset.win; showObservability(); });
+  $("#obs-refresh").onclick = async () => { await loadState(); showObservability(); };
+  $("#f-prov").onchange = e => { S.obsFilter.provider = e.target.value; showObservability(); };
+  $("#f-status").onchange = e => { S.obsFilter.status = e.target.value; showObservability(); };
+}
+
+// ---------- live timers & shortcuts ----------
+setInterval(() => {
+  document.querySelectorAll(".timer.live[data-since]").forEach(el => {
+    el.textContent = dur(Date.now() / 1000 - parseFloat(el.dataset.since));
+  });
+}, 1000);
+document.addEventListener("keydown", e => {
+  const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+  if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && $("#t-run")) { e.preventDefault(); runDraft(); return; }
+  if (typing || e.ctrlKey || e.metaKey || e.altKey || document.querySelector(".modal-scrim")) return;
+  if (e.key === "n") { e.preventDefault(); S.ws ? go("#/") : newWorkspace(); }
+  else if (e.key === "/") { e.preventDefault(); $("#task-filter").focus(); }
+  else if (e.key === "o") go("#/obs");
+});
+
 // ---------- boot ----------
-loadState().then(() => showComposer()).catch(err => toast(err.message));
+loadState().then(route).catch(err => toast(err.message, "bad"));
+setInterval(() => { if (!document.hidden) api("/api/state").then(d => { S.providers = d.providers; renderProviders(); }).catch(() => {}); }, 60000);

@@ -80,5 +80,8 @@ def test_intermediate_steps_do_not_complete_the_turn():
 def test_clean_text_strips_citation_and_ui_markup():
     raw = 'Fecha <text color="secondary" size="xs">Actualizado</text>. <Cite ref="t1"/>'
     assert p.clean_text(raw) == "Fecha Actualizado."
+    drafted = ('Mejorada:\n<WritingBlock id="58321" variant="chat_message">'
+               'Sii, mañana puedo.</WritingBlock>')
+    assert p.clean_text(drafted) == "Mejorada:\nSii, mañana puedo."
     assert p.looks_like_conversation_id("6aed5987-3f30-83e9-b858-e065a66c6f10")
     assert not p.looks_like_conversation_id("local-chatgpt%3A712")

@@ -12,7 +12,7 @@ def client(monkeypatch):
 
     monkeypatch.setenv("IAN_ENABLE_FAKE", "1")
     for f in (container.service, container.context, container.tasks, container.jobs,
-              container.workspace_repo, container.deliberation):
+              container.workspace_repo, container.deliberation, container.metrics):
         f.cache_clear()
     container.service().vault.save(Credentials("fake", "default"))
     from ian.interfaces.web.app import TOKEN, create_app
@@ -21,7 +21,7 @@ def client(monkeypatch):
         c.headers.update({"x-ian-token": TOKEN})
         yield c
     for f in (container.service, container.context, container.tasks, container.jobs,
-              container.workspace_repo, container.deliberation):
+              container.workspace_repo, container.deliberation, container.metrics):
         f.cache_clear()
 
 
@@ -55,6 +55,30 @@ def test_task_lifecycle_over_http(client):
     assert {t["origin"] for t in view["trace"]} == {"ui"}
     listed = client.get(f"/api/workspaces/{ws['id']}/tasks").json()["tasks"]
     assert listed[0]["id"] == task["id"]
+
+
+def test_metrics_verdict_archive_delete_over_http(client):
+    ws = client.post("/api/workspaces", json={"name": "M"}).json()
+    task = client.post("/api/tasks", json={
+        "workspace_id": ws["id"], "brief": "x",
+        "assignments": [{"provider": "fake", "approach": "A"}]}).json()
+    deadline = time.time() + 10
+    while time.time() < deadline and client.get(f"/api/tasks/{task['id']}").json()[
+            "status"] != "done":
+        time.sleep(0.1)
+    asg = task["assignments"][0]["id"]
+    r = client.post(f"/api/tasks/{task['id']}/assignments/{asg}/verdict",
+                    json={"verdict": "preferred"}).json()
+    assert r["assignments"][0]["verdict"] == "preferred"
+    m = client.get("/api/metrics?hours=24").json()
+    assert m["totals"]["sent"] >= 1 and m["judgements"]["fake"]["preferred"] == 1
+    assert m["recent"][0]["provider"] == "fake"
+    fake = next(p for p in client.get("/api/state").json()["providers"] if p["id"] == "fake")
+    assert fake["health"]["health"] == "ok"
+    client.post(f"/api/tasks/{task['id']}/archive", json={"archived": True})
+    assert client.get(f"/api/workspaces/{ws['id']}/tasks").json()["tasks"] == []
+    assert client.get(f"/api/workspaces/{ws['id']}/tasks?archived=1").json()["tasks"]
+    assert client.delete(f"/api/tasks/{task['id']}").json() == {"deleted": task["id"]}
 
 
 def test_errors_are_json_with_hint(client):

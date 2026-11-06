@@ -4,21 +4,26 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="ian-token" content="__IAN_TOKEN__" />
-  <title>IAN — Workspaces</title>
+  <title>IAN</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&family=Raleway:wght@500;600&family=Space+Grotesk:wght@700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/app.css" />
+  <link rel="stylesheet" href="/static/app-x.css" />
 </head>
 <body>
   <div id="ambient"></div>
   <div class="app">
     <aside class="sidebar">
       <div class="brand"><span class="wordmark">IAN</span><span class="dot"></span></div>
+      <nav class="nav" aria-label="Secciones">
+        <a class="nav-item" href="#/" data-nav="tasks"><span class="nav-ico">▤</span>Tareas<kbd>N</kbd></a>
+        <a class="nav-item" href="#/obs" data-nav="obs"><span class="nav-ico">◔</span>Observabilidad<span class="nav-meta" id="nav-health"></span></a>
+      </nav>
       <div class="side-scroll">
         <div class="side-section">
           <div class="side-head">
-            <span class="mono-label">Workspaces</span>
+            <span class="mono-label">Workspace</span>
             <button class="icon-btn" id="new-ws" title="Nuevo workspace" aria-label="Nuevo workspace">+</button>
           </div>
           <div id="ws-list"></div>
@@ -26,16 +31,18 @@
         <div class="side-section">
           <div class="side-head">
             <span class="mono-label">Tareas</span>
-            <button class="icon-btn" id="new-task" title="Nueva tarea" aria-label="Nueva tarea">+</button>
+            <button class="icon-btn" id="new-task" title="Nueva tarea (N)" aria-label="Nueva tarea">+</button>
           </div>
+          <input class="input side-filter" id="task-filter" placeholder="Filtrar…  /" aria-label="Filtrar tareas" />
           <div id="task-list"></div>
+          <button class="side-toggle" id="toggle-archived">Ver archivadas</button>
         </div>
       </div>
       <div class="providers" id="providers"></div>
     </aside>
     <main class="main"><div class="page" id="view"></div></main>
   </div>
-  <div class="toast" id="toast" role="status"></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script src="/static/app.js"></script>
 </body>
 </html>

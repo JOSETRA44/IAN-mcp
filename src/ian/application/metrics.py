@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import time
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any, Protocol
 
 from ian.domain.models import TurnRecord
@@ -84,6 +84,17 @@ class MetricsService:
         self.source = source
         self.clock = clock
 
+    def judgements(self, hours: float = 24 * 30) -> dict[str, dict[str, int]]:
+        """Human verdicts on task results per provider (preferred / useful / wrong /
+        unrated). Only counts what a person actually marked."""
+        fn = getattr(self.source, "verdicts_since", None)
+        if fn is None:
+            return {}
+        out: dict[str, Counter] = defaultdict(Counter)
+        for provider, _approach, verdict in fn(self.clock() - hours * 3600):
+            out[provider][verdict or "unrated"] += 1
+        return {p: dict(c) for p, c in sorted(out.items())}
+
     def providers(self, hours: float = 24 * 7) -> list[ProviderMetrics]:
         turns = self.source.turns_since(self.clock() - hours * 3600)
         by: dict[str, list[TurnRecord]] = defaultdict(list)
@@ -131,6 +142,31 @@ class MetricsService:
         m.errors, m.purposes = dict(errors), dict(purposes)
         m.health = _health(m)
         return m
+
+    def recent(self, hours: float = 24, limit: int = 40) -> list[dict[str, Any]]:
+        """Latest turns, newest first — the raw evidence behind the aggregates."""
+        rows = sorted(self.source.turns_since(self.clock() - hours * 3600),
+                      key=lambda t: t.started_at, reverse=True)[:limit]
+        return [{"id": t.id, "provider": t.provider, "model": t.model, "origin": t.origin,
+                 "purpose": t.purpose, "status": "cached" if t.cached else t.status,
+                 "elapsed_s": None if t.cached or t.elapsed_s is None else round(t.elapsed_s, 1),
+                 "rung": t.rung, "tools": t.tools_used, "error_code": t.error_code,
+                 "started_at": t.started_at, "task_id": t.task_id} for t in rows]
+
+    def report(self, hours: float = 24) -> dict[str, Any]:
+        """Everything the observability views need, in one call."""
+        ms = self.providers(hours)
+        sent = sum(m.done + m.failed for m in ms)
+        return {
+            "window_hours": hours,
+            "totals": {"turns": sum(m.turns for m in ms), "sent": sent,
+                       "failed": sum(m.failed for m in ms),
+                       "cached": sum(m.cached for m in ms),
+                       "success_rate": round(sum(m.done for m in ms) / sent, 3) if sent else None},
+            "providers": [asdict(m) for m in ms],
+            "judgements": self.judgements(max(hours, 24 * 30)),
+            "recent": self.recent(hours),
+        }
 
     def compact(self, hours: float = 24 * 7) -> dict[str, dict[str, Any]]:
         """Small per-provider health summary for agents (fits in a tool result)."""

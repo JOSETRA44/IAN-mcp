@@ -125,15 +125,52 @@ class TaskService:
     def run(self, task_id: str, origin: str = "ui") -> Task:
         """Start every assignment that is not done (pending, failed or interrupted)."""
         task = self.get(task_id)
-        prefix = (self.context.context_block(list(task.context_from), task.brief) + "\n\n---\n\n"
-                  if task.context_from and self.context else "")
         for a in task.assignments:
             if a.status in ("done", "running"):
                 continue
-            prompt = prefix + APPROACH_PROMPT.format(approach=a.approach, brief=task.brief)
-            self._spawn(task.id, a.id, prompt, None, "task", origin, kind="run")
+            self._spawn(task.id, a.id, self._run_prompt(task, a), None, "task", origin,
+                        kind="run")
         return self._mark_running(task_id, [a.id for a in task.assignments
                                             if a.status not in ("done", "running")])
+
+    def rerun(self, task_id: str, assignment_id: str, origin: str = "ui") -> Task:
+        """Run ONE assignment again from scratch, in a new conversation (retry a failure,
+        or regenerate an answer). Its previous exchanges stay in its history."""
+        task = self.get(task_id)
+        a = self._assignment(task, assignment_id)
+        if a.status == "running":
+            raise ConversationNotFound("This assignment is already running.")
+        self._spawn(task.id, a.id, self._run_prompt(task, a), None, "task", origin,
+                    kind="rerun")
+        return self._mark_running(task_id, [a.id])
+
+    VERDICTS = ("preferred", "useful", "wrong")
+
+    def judge(self, task_id: str, assignment_id: str, verdict: str | None) -> Task:
+        """Record a human judgement of one result. `preferred` is exclusive per task."""
+        if verdict is not None and verdict not in self.VERDICTS:
+            raise ConversationNotFound(f"Verdict must be one of {', '.join(self.VERDICTS)}.")
+        task = self.get(task_id)
+        target = self._assignment(task, assignment_id)
+        if verdict == "preferred":
+            for a in task.assignments:
+                if a.verdict == "preferred":
+                    a.verdict = "useful"
+        target.verdict = verdict
+        self.repo.save_task(task)
+        return task
+
+    def archive(self, task_id: str, archived: bool = True) -> Task:
+        task = self.get(task_id)
+        task.archived = archived
+        self.repo.save_task(task)
+        return task
+
+    def delete(self, task_id: str) -> None:
+        task = self.get(task_id)
+        if task.status == "running" or (task.synthesis or {}).get("status") == "running":
+            raise ConversationNotFound("The task is still running; wait or archive it.")
+        self.repo.delete_task(task_id)
 
     def continue_assignment(self, task_id: str, assignment_id: str, prompt: str,
                             origin: str = "ui") -> Task:
@@ -197,6 +234,11 @@ class TaskService:
 
     # ---- internals -------------------------------------------------------------------
 
+    def _run_prompt(self, task: Task, a: Assignment) -> str:
+        prefix = (self.context.context_block(list(task.context_from), task.brief) + "\n\n---\n\n"
+                  if task.context_from and self.context else "")
+        return prefix + APPROACH_PROMPT.format(approach=a.approach, brief=task.brief)
+
     @staticmethod
     def _assignment(task: Task, assignment_id: str) -> Assignment:
         for a in task.assignments:
@@ -209,6 +251,7 @@ class TaskService:
         for a in task.assignments:
             if a.id in ids:
                 a.status, a.error, a.pid, a.started_at = "running", None, os.getpid(), time.time()
+                a.finished_at = None
         task.updated_at = time.time()
         self.repo.save_task(task)
         return task

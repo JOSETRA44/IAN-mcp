@@ -21,7 +21,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from ian.application.tasks import AssignmentSpec
-from ian.container import context, service, tasks
+from ian.container import context, metrics, service, tasks
 from ian.domain.errors import IanError
 from ian.domain.models import Task
 from ian.infrastructure import paths
@@ -79,10 +79,12 @@ async def index(_: Request) -> HTMLResponse:
 async def state(_: Request) -> dict[str, Any]:
     svc = service()
     logged = {p for p, _ in svc.vault.accounts()}
+    health = metrics().compact(hours=24)
     return {
         "providers": [{"id": i.id, "name": i.name, "logged_in": i.id in logged,
                        "capabilities": {c.capability.value: c.status.value
-                                        for c in i.capabilities}}
+                                        for c in i.capabilities},
+                       "health": health.get(i.id, {"health": "unknown"})}
                       for i in svc.providers()],
         "workspaces": [asdict(w) for w in tasks().workspaces()],
     }
@@ -98,10 +100,11 @@ async def create_workspace(request: Request) -> dict[str, Any]:
 @api
 async def workspace_tasks(request: Request) -> dict[str, Any]:
     ws_id = request.path_params["ws_id"]
+    archived = request.query_params.get("archived") == "1"
     return {"tasks": [{"id": t.id, "title": t.title, "status": t.status,
-                       "updated_at": t.updated_at,
+                       "updated_at": t.updated_at, "archived": t.archived,
                        "providers": [a.provider for a in t.assignments]}
-                      for t in tasks().repo.tasks(ws_id)]}
+                      for t in tasks().repo.tasks(ws_id, archived=archived)]}
 
 
 @api
@@ -139,6 +142,34 @@ async def continue_assignment(request: Request) -> dict[str, Any]:
 
 
 @api
+async def rerun(request: Request) -> dict[str, Any]:
+    return task_view(tasks().rerun(request.path_params["task_id"],
+                                   request.path_params["asg_id"], origin="ui"))
+
+
+@api
+async def judge(request: Request) -> dict[str, Any]:
+    body = await _body(request)
+    verdict = body.get("verdict")
+    return task_view(tasks().judge(request.path_params["task_id"],
+                                   request.path_params["asg_id"],
+                                   str(verdict) if verdict else None))
+
+
+@api
+async def archive(request: Request) -> dict[str, Any]:
+    body = await _body(request)
+    return task_view(tasks().archive(request.path_params["task_id"],
+                                     bool(body.get("archived", True))))
+
+
+@api
+async def delete_task(request: Request) -> dict[str, Any]:
+    tasks().delete(request.path_params["task_id"])
+    return {"deleted": request.path_params["task_id"]}
+
+
+@api
 async def review(request: Request) -> dict[str, Any]:
     return task_view(tasks().cross_review(request.path_params["task_id"], origin="ui"))
 
@@ -167,6 +198,15 @@ async def catalog(request: Request) -> dict[str, Any]:
     return asdict(c)
 
 
+@api
+async def get_metrics(request: Request) -> dict[str, Any]:
+    try:
+        hours = min(max(float(request.query_params.get("hours", 24)), 1), 24 * 90)
+    except ValueError:
+        hours = 24
+    return metrics().report(hours)
+
+
 async def artifact(request: Request) -> Response:
     if not _authorized(request) and request.query_params.get("t") != TOKEN:
         return Response(status_code=403)
@@ -185,6 +225,10 @@ def create_app() -> Starlette:
         Route("/api/workspaces/{ws_id}/tasks", workspace_tasks),
         Route("/api/tasks", create_task, methods=["POST"]),
         Route("/api/tasks/{task_id}", get_task),
+        Route("/api/tasks/{task_id}", delete_task, methods=["DELETE"]),
+        Route("/api/tasks/{task_id}/archive", archive, methods=["POST"]),
+        Route("/api/tasks/{task_id}/assignments/{asg_id}/rerun", rerun, methods=["POST"]),
+        Route("/api/tasks/{task_id}/assignments/{asg_id}/verdict", judge, methods=["POST"]),
         Route("/api/tasks/{task_id}/run", run_task, methods=["POST"]),
         Route("/api/tasks/{task_id}/assignments/{asg_id}/continue", continue_assignment,
               methods=["POST"]),
@@ -192,6 +236,7 @@ def create_app() -> Starlette:
         Route("/api/tasks/{task_id}/synthesize", synthesize, methods=["POST"]),
         Route("/api/context", search_context),
         Route("/api/catalog/{provider}", catalog),
+        Route("/api/metrics", get_metrics),
         Route("/artifact", artifact),
         Mount("/static", app=StaticFiles(directory=STATIC), name="static"),
     ])

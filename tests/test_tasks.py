@@ -82,3 +82,52 @@ def test_running_assignment_of_dead_process_is_interrupted(ts):
                                 status="running", pid=999_999_999)]
     repo.save_task(t)
     assert repo.task("task_x").assignments[0].status == "interrupted"
+
+
+async def test_rerun_one_assignment_keeps_history(ts):
+    service, _ = ts
+    ws = service.create_workspace("W")
+    task = service.create_task(ws.id, "T", "brief", [AssignmentSpec("fake", "A"),
+                                                     AssignmentSpec("fake", "B")])
+    service.run(task.id)
+    done = await service.wait(task.id, timeout=10)
+    first = done.assignments[0]
+    service.rerun(task.id, first.id)
+    again = await service.wait(task.id, timeout=10)
+    a = again.assignments[0]
+    assert a.status == "done" and a.conversation_id != first.conversation_id
+    assert [h["kind"] for h in a.history] == ["run", "rerun"]
+    assert len(again.assignments[1].history) == 1  # sibling untouched
+
+
+async def test_verdicts_archive_delete(ts):
+    service, repo = ts
+    ws = service.create_workspace("W")
+    task = service.create_task(ws.id, "T", "brief", [AssignmentSpec("fake", "A"),
+                                                     AssignmentSpec("fake", "B")])
+    service.run(task.id)
+    await service.wait(task.id, timeout=10)
+    a, b = (x.id for x in service.get(task.id).assignments)
+    service.judge(task.id, a, "preferred")
+    t = service.judge(task.id, b, "preferred")  # preferred is exclusive
+    assert [x.verdict for x in t.assignments] == ["useful", "preferred"]
+    with pytest.raises(ConversationNotFound):
+        service.judge(task.id, a, "great")
+    assert sorted(v for _, _, v in repo.verdicts_since(0)) == ["preferred", "useful"]
+    service.archive(task.id)
+    assert repo.tasks(ws.id) == [] and repo.tasks(ws.id, archived=True)[0].id == task.id
+    service.delete(task.id)
+    assert repo.task(task.id) is None and repo.for_task(task.id)  # audit log survives
+
+
+def test_tasks_table_gains_archived_column(tmp_path):
+    import sqlite3
+
+    db = tmp_path / "old.db"
+    with sqlite3.connect(db) as c:  # schema of the first release
+        c.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, "
+                  "title TEXT NOT NULL, brief TEXT NOT NULL, context_from TEXT NOT NULL, "
+                  "synthesis TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL)")
+        c.execute("INSERT INTO tasks VALUES ('t1','w','T','b','[]',NULL,1,2)")
+    repo = SqliteWorkspaceRepo(db)
+    assert repo.task("t1").archived is False and repo.tasks("w")[0].id == "t1"

@@ -52,6 +52,8 @@ class SqliteWorkspaceRepo:
             for name, sqltype in _TURN_ADDED:
                 if name not in have:
                     c.execute(f"ALTER TABLE turns ADD COLUMN {name} {sqltype}")
+            if "archived" not in {r[1] for r in c.execute("PRAGMA table_info(tasks)")}:
+                c.execute("ALTER TABLE tasks ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
 
     def _c(self) -> sqlite3.Connection:
         return sqlite3.connect(self.db, timeout=10)
@@ -77,11 +79,13 @@ class SqliteWorkspaceRepo:
 
     def save_task(self, task: Task) -> None:
         with closing(self._c()) as c, c:
-            c.execute("INSERT OR REPLACE INTO tasks VALUES (?,?,?,?,?,?,?,?)",
+            c.execute("INSERT OR REPLACE INTO tasks (id, workspace_id, title, brief, "
+                      "context_from, synthesis, created_at, updated_at, archived) "
+                      "VALUES (?,?,?,?,?,?,?,?,?)",
                       (task.id, task.workspace_id, task.title, task.brief,
                        json.dumps(list(task.context_from)),
                        json.dumps(task.synthesis, ensure_ascii=False) if task.synthesis
-                       else None, task.created_at, task.updated_at))
+                       else None, task.created_at, task.updated_at, int(task.archived)))
             c.execute("DELETE FROM assignments WHERE task_id=?", (task.id,))
             c.executemany("INSERT INTO assignments VALUES (?,?,?,?)", [
                 (a.id, task.id, i, json.dumps({**asdict(a), "tools": list(a.tools)},
@@ -90,7 +94,9 @@ class SqliteWorkspaceRepo:
 
     def task(self, task_id: str) -> Task | None:
         with closing(self._c()) as c:
-            r = c.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            r = c.execute("SELECT id, workspace_id, title, brief, context_from, synthesis, "
+                          "created_at, updated_at, archived FROM tasks WHERE id=?",
+                          (task_id,)).fetchone()
             if not r:
                 return None
             arows = c.execute("SELECT data FROM assignments WHERE task_id=? ORDER BY position",
@@ -98,7 +104,7 @@ class SqliteWorkspaceRepo:
         task = Task(id=r[0], workspace_id=r[1], title=r[2], brief=r[3],
                     context_from=tuple(json.loads(r[4])),
                     synthesis=json.loads(r[5]) if r[5] else None,
-                    created_at=r[6], updated_at=r[7])
+                    created_at=r[6], updated_at=r[7], archived=bool(r[8]))
         for (data,) in arows:
             d = json.loads(data)
             d["tools"] = tuple(d.get("tools") or ())
@@ -111,11 +117,31 @@ class SqliteWorkspaceRepo:
             task.assignments.append(a)
         return task
 
-    def tasks(self, ws_id: str) -> list[Task]:
+    def tasks(self, ws_id: str, archived: bool = False) -> list[Task]:
         with closing(self._c()) as c:
             ids = [r[0] for r in c.execute(
-                "SELECT id FROM tasks WHERE workspace_id=? ORDER BY updated_at DESC", (ws_id,))]
+                "SELECT id FROM tasks WHERE workspace_id=? AND archived=? "
+                "ORDER BY updated_at DESC", (ws_id, int(archived)))]
         return [t for i in ids if (t := self.task(i))]
+
+    def delete_task(self, task_id: str) -> None:
+        # The turn log is kept on purpose: it is the audit trail of what was sent.
+        with closing(self._c()) as c, c:
+            c.execute("DELETE FROM assignments WHERE task_id=?", (task_id,))
+            c.execute("DELETE FROM tasks WHERE id=?", (task_id,))
+
+    def verdicts_since(self, since: float) -> list[tuple[str, str, str | None]]:
+        """(provider, approach, verdict) of every finished assignment in tasks updated
+        since `since`."""
+        with closing(self._c()) as c:
+            rows = c.execute("SELECT a.data FROM assignments a JOIN tasks t ON t.id=a.task_id "
+                             "WHERE t.updated_at>=?", (since,)).fetchall()
+        out = []
+        for (data,) in rows:
+            d = json.loads(data)
+            if d.get("status") == "done":
+                out.append((d["provider"], d.get("approach", ""), d.get("verdict")))
+        return out
 
     # ---- turn log --------------------------------------------------------------------
 

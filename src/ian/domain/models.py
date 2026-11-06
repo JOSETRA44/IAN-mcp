@@ -308,6 +308,8 @@ class Assignment:
     pid: int = 0
     started_at: float | None = None
     finished_at: float | None = None
+    # Human judgement of the result (evaluation signal): preferred | useful | wrong.
+    verdict: str | None = None
 
 
 @dataclass(slots=True)
@@ -321,6 +323,7 @@ class Task:
     context_from: tuple[str, ...] = ()
     synthesis: dict[str, object] | None = None
     assignments: list[Assignment] = field(default_factory=list)
+    archived: bool = False
 
     @property
     def status(self) -> str:

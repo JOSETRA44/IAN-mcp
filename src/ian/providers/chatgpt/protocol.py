@@ -163,7 +163,10 @@ def parse_gizmos(items: list[Any], kind: str) -> list[NamedItem]:
 
 
 _CONV_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-_CITE = re.compile(r"\s*<Cite\b[^>]*/>|\ue200[^\ue201]*\ue201|</?text\b[^>]*>")
+# `<WritingBlock id=\u2026 variant="chat_message">\u2026</WritingBlock>` wraps text ChatGPT drafts
+# for the user to send (observed 2026-11-06): keep the draft, drop the wrapper.
+_CITE = re.compile(r"\s*<Cite\b[^>]*/>|\ue200[^\ue201]*\ue201|</?text\b[^>]*>"
+                   r"|</?WritingBlock\b[^>]*>")
 
 
 def looks_like_conversation_id(value: str) -> bool:
