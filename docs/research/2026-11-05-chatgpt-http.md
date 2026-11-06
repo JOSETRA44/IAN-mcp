@@ -1,29 +1,77 @@
-# ChatGPT web over HTTP — what is demonstrated (2026-11-05)
+# ChatGPT web over HTTP — protocol analysis (2026-11-05)
 
-Session: IAN-owned, minted with `login_mode=plain` (normal Chrome on IAN's profile,
-human sign-in); cookies `__Secure-next-auth.session-token.0/.1`; plan `plus`; session
-expiry reported 2027-02-04. All requests below: curl_cffi, no browser running.
+Session: IAN-owned (`login_mode=plain`), cookies `__Secure-next-auth.session-token.0/.1`,
+plan `plus`, expiry 2027-02-04. Analysis of the live web client (41 entry bundles, 21 MB,
+plus `backend-api/sentinel/sdk.js` → `sentinel/20260810913b/sdk.js`), read-only.
 
-## Demonstrated
+## 1. The real send flow (from the client code, bundle `956483…js`)
+```
+GET  /api/auth/session                         → accessToken (Bearer)
+POST /sentinel/chat-requirements/prepare       {p: SentinelSDK.requirementsToken()}
+       → {prepare_token, proofofwork{required,seed,difficulty}, turnstile{required,dx}, so{…}}
+POST /sentinel/chat-requirements/finalize      {prepare_token, proofofwork, turnstile} → token
+POST /f/conversation/prepare                    (conduit)
+POST /f/conversation   headers OpenAI-Sentinel-{Chat-Requirements,Proof,Turnstile,SO}-Token
+                       body {action, messages, parent_message_id, model, …} → SSE
+```
+My first HTTP probe skipped prepare/finalize/conduit, so its 403 alone proved nothing about
+the protocol — the classification below is what settles it.
+
+## 2. Classification of every requirement
+| Requirement | Produced by | Class | Over HTTP without a browser? |
+|---|---|---|---|
+| Session cookie → Bearer `accessToken` | `/api/auth/session` | **protocol** | ✅ measured (200) |
+| `/me`, list/read conversations | REST + Bearer | **protocol** | ✅ measured (200) |
+| prepare/finalize/conduit call shapes, body, SSE, `oai-device-id`, parent ids | client code | **protocol** | ✅ implementable |
+| `p` (requirements token) | `SentinelSDK.requirementsToken()`: base64 of a **browser-environment array** (navigator property enumeration, `hardwareConcurrency`, `jsHeapSizeLimit`, script srcs, languages, `performance.now`…) | **security control** (environment fingerprint) | only by fabricating a browser fingerprint |
+| `proofofwork` answer | FNV-1a/murmur-mix hash loop **over that same fingerprint array** until the difficulty prefix matches; suffix `~S` | **security control** (cost + fingerprint) | only by fabricating it |
+| `turnstile` token | Cloudflare Turnstile inside the SDK's `frame.html` iframe (`dx` = obfuscated VM program) | **security control** (bot detection) | only by emulating Turnstile |
+| `OpenAI-Sentinel-SO-Token` | SDK "session observer" collector in the iframe (`collector_dx` / `snapshot_dx`) | **security control** (behavioural telemetry) | only by forging telemetry |
+
+Nothing in the "security control" rows is a protocol detail: each exists to tell a real
+browser from an automated client. Existing HTTP-only projects (e.g. basketikun/chatgpt2api)
+get past them by fabricating the fingerprint array and emulating the Turnstile VM — i.e.
+circumvention — and break whenever the SDK changes (their issue #422 needed a
+`fix/sentinel-turnstile-2026-10` branch). IAN will not do this.
+
+**Token harvesting** (let a browser compute the proofs, then replay them from an HTTP
+client) is also circumvention: the proofs attest the browser that sends, and the session
+observer would be attesting a different client.
+
+## 3. Measured
 | Request | Result |
 |---|---|
-| `GET /api/auth/session` | 200, `accessToken` present |
-| `GET /backend-api/me` (Bearer) | 200 |
-| `GET /backend-api/conversations?limit=3` (Bearer) | 200, 3 items |
-| `POST /backend-api/sentinel/chat-requirements` (Bearer) | 200; `proofofwork.required=True`, `turnstile.required=True`, `so.required=True` (`collector_dx`/`snapshot_dx`: browser telemetry); token expires after 540 s |
-| `POST /backend-api/f/conversation` without those proofs | **403** "Unusual activity has been detected from your device" |
-| `POST /backend-api/conversation` without those proofs | **403** same message |
+| `GET /api/auth/session`, `/backend-api/me`, `/backend-api/conversations` | 200 |
+| `POST /backend-api/sentinel/chat-requirements` | 200: proofofwork, turnstile and so all `required=True` |
+| `POST /backend-api/(f/)conversation` without proofs | 403 "Unusual activity…" (do not repeat: it flags the account) |
 
-## Conclusion
-Reading works over pure HTTP. Sending requires a proof-of-work, a Turnstile token and a
-browser-telemetry snapshot generated client-side. Producing them outside a browser is
-circumventing ChatGPT's bot protection; IAN does not do that. ChatGPT CHAT/CONVERSATION are
-therefore `unsupported` with this reason, and the provider exposes session/read only.
+## 4. Legitimate alternatives without a persistent Chrome
+| Option | Browser | Verdict |
+|---|---|---|
+| Pure HTTP send | none | ❌ requires forging the four security tokens |
+| Harvest tokens in a browser, send over HTTP | seconds | ❌ circumvention (see above) |
+| **Ephemeral browser per message**: IAN's profile opens hidden, the site's own UI and SDK send the message, the answer is read, the browser closes | ~seconds per message | ✅ legitimate; cost to be measured |
+| Reads (history, conversation content) over HTTP | none | ✅ verified |
+| Persistent hidden browser | always | declined by the user |
+| Codex CLI on the same plan | none | declined (different product) |
+| OpenAI API key | none | out of IAN's scope (no API keys) |
 
-Two probe sends were enough to raise an "unusual activity" flag on the account: do not
-repeat them.
-
-## Options considered and declined by the user
-- persistent hidden browser driving the site's own UI (`page` rung) — rejected: a
-  permanent Chrome is too heavy for a CLI/MCP tool;
-- OpenAI's official Codex CLI on the same plan — rejected: different product.
+## 5. Measured: "send-only" ephemeral browser (tools/measure_chatgpt_ephemeral.py)
+IAN's profile opens off-screen; the site's own UI + unmodified sentinel SDK send; the browser
+closes as soon as HTTP shows the server registered the message; id and answer over HTTP.
+| | new conversation | continuation |
+|---|---|---|
+| composer ready | 3.2–3.4 s | ready only after the conversation hydrates (typing at 3 s was lost) |
+| server registered (seen over HTTP) | 6.0 s | ✅ after waiting for hydration |
+| browser closed | **6.5 s** | similar once ready |
+| answer read over HTTP *after* the browser closed | ✅ `finished_successfully` at 15.4 s → generation continues server-side | ✅ recalled the number from turn 1 ("73914") |
+Findings that shape the implementation:
+- ChatGPT keeps a **composer draft per conversation**: an unsent prompt is appended to the
+  next one (observed duplicate message) → clear the composer first; a send counts only when
+  HTTP confirms it; never retry blindly.
+- The URL keeps a temporary `local-chatgpt:` id → the real id comes from the HTTP list.
+- Normal chats **update the account's memory** ("Memoria actualizada") — user-visible side
+  effect; temporary chats avoid it but are not readable/continuable the same way (untested).
+- DOM message selectors drifted (`[data-message-author-role]` = 0); reads never use the DOM.
+Cost per send: one Chrome process for ~6–8 s; everything else (session, id, answer,
+history) is pure HTTP. Not a persistent browser.
