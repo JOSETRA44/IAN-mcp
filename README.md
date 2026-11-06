@@ -81,14 +81,13 @@ ian install opencode   # prints the JSON block for opencode.json
 ### MCP tools
 | Tool | Purpose |
 |---|---|
-| `ian_ask` | prompt a web AI with `model`, `reasoning`, `tools` (web_search, deep_research, image_generation), `assistant`, `project`, `files`; continue with `conversation_id`; `background` → job |
-| `ian_catalog` | the account's live models (+ reasoning levels and tools each accepts), plan, assistants, projects |
+| `ian_ask` | prompt a web AI with `model`, `reasoning`, `tools` (web_search, deep_research, image_generation), `assistant`, `project`, `files`; continue with `conversation_id`; `background` → job; identical plain questions are served from a 6 h cache (`cached_at`), `fresh=true` resends |
+| `ian_catalog` | the account's live models (+ reasoning levels and tools each accepts), plan, assistants, projects — compact by default, `detailed=true` for labels/notes/everything |
 | `ian_job` | status / result / cancel of background asks (deep research is always background) |
 | `ian_task` | the same persistent multi-AI tasks the web UI shows: create (several approaches), run, status, continue, review, synthesize |
-| `ian_context` | search the user's past chats across providers (read-only) → ranked, budgeted snippets with provenance; or relevant excerpts of one chat |
+| `ian_context` | search the user's past chats across providers (read-only) → ranked, budgeted snippets with provenance; or relevant excerpts of one chat; no arguments → IAN's recent threads |
 | `ian_consult` | independent (blind, neutral, structured) opinions; `mode="debate"` adds an anonymised critique round |
-| `ian_providers` | capability matrix + login state (`check_sessions` to probe live) |
-| `ian_conversations` | recent threads to continue |
+| `ian_providers` | capabilities + login state + 24 h health measured from real turns (ok/degraded/down/unknown, p50/p95 s, success rate); `check_sessions` probes live |
 
 Agent guidance (when to continue a thread vs. quote context, how to avoid flattering
 answers, how to keep context small) ships as a skill: `ian install skill --apply` copies

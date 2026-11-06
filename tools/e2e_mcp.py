@@ -38,9 +38,8 @@ async def main(provider: str, prompt: str, follow_up: str | None) -> None:
             print("continue:", json.dumps(_payload(r2), ensure_ascii=False)[:200])
         bad = await s.call_tool("ian_ask", {"provider": "nope", "prompt": "x"})
         print("bad provider is_error:", bad.is_error, "|", bad.content[0].text[:160])
-        conv = _payload(await s.call_tool("ian_conversations", {}))
-        print("conversations:", [(c["conversation_id"][:18], c["turns"])
-                                 for c in conv["conversations"]])
+        conv = _payload(await s.call_tool("ian_context", {}))
+        print("recent:", [(c["conversation_id"][:18], c["turns"]) for c in conv["recent"]])
 
 
 if __name__ == "__main__":

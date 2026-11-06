@@ -9,6 +9,16 @@ IAN gives you the user's real web accounts as tools. Every call spends the user'
 quota and your context window, and other AIs tend to agree with whoever is asking. The
 point of this guide is to get real value from them with few, well-shaped calls.
 
+## 0. Do you need another AI at all?
+
+Ask only when the answer would change what you do: a decision you cannot settle from the
+code or docs, a capability you lack (images, live web, another model's knowledge), or a
+self-contained sub-task. Do not consult to confirm something you can verify yourself.
+
+`ian_providers` shows each provider's health over the last 24 h, measured from real
+turns: skip one that is `down`, prefer the faster `p50_s` when quality is comparable, and
+treat `unknown` as "no recent data", not as broken.
+
 ## 1. Before asking anyone: is the answer already in the user's chats?
 
 Call `ian_context(query=...)` when the task may depend on earlier work: a decision, a
@@ -74,7 +84,15 @@ conversation URL, but the report itself stays in ChatGPT's panel (`report_in_tex
 false`) — tell the user where to read it instead of presenting the start message as the
 report.
 
-## 6. Errors that need the user
+## 6. Don't pay twice
+
+An identical plain question (no thread, no files, no tools) asked again within a few hours
+is answered from IAN's cache: the result carries `cached_at` and the original
+`conversation_id`, and costs no quota. Pass `fresh=true` only when you need a new
+generation (e.g. the first answer was poor, or time matters). Web search, files, images
+and continuations are never cached.
+
+## 7. Errors that need the user
 
 `not_logged_in` / `needs_user`: ask the user to run the `ian login <provider>` command
 from the hint; you cannot sign in for them. `challenge`: the site wants a human check in
@@ -92,3 +110,5 @@ a normal browser. `quota_exhausted`: try another provider or wait.
 | Specific model/GPT/tool | `ian_catalog(provider)` → `ian_ask(..., model/assistant/tools)` |
 | Images / files | `ian_ask(..., tools=["image_generation"])`, `files=[paths]` |
 | Long research | `ian_ask(..., tools=["deep_research"])` → `ian_job(job_id)` |
+| Recent IAN threads | `ian_context()` |
+| Who is healthy / fast | `ian_providers()` |

@@ -145,8 +145,8 @@ class IanService:
             if conversation is None or conversation.provider != info.id:
                 raise ConversationNotFound(
                     f"No {info.id} conversation '{request.conversation_id}'.",
-                    hint="Omit conversation_id to start a new one, or list them with "
-                         "ian_conversations.", provider=info.id)
+                    hint="Omit conversation_id to start a new one, or list recent "
+                         "ones with ian_context().", provider=info.id)
 
         key = self._cache_key(info.id, request)
         if key and self.answer_cache is not None:
