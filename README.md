@@ -18,9 +18,14 @@ no API keys; usage counts against your web plan.
 
 | Provider | chat | conversation | images | files | notes |
 |---|---|---|---|---|---|
-| Gemini | ✅ verified | ✅ verified | 🧪 URLs only | planned | HTTP rung, ~4 s/turn |
-| NotebookLM, Claude.ai, ChatGPT, DeepSeek, Qwen, Perplexity | planned | | | | evidence in docs/research |
-| Grok, MS Copilot | planned (`page` rung) | | | | browser-only anti-bot today |
+| Gemini | ✅ verified | ✅ verified | 🧪 URLs only | planned | fresh `ian login` + HTTP-only use verified; lifetime soak running |
+| Claude.ai | 🧪 experimental | 🧪 experimental | — | planned | `sessionKey` + organization; live check pending |
+| ChatGPT, Grok, MS Copilot | planned (`page` rung) | | | | their web APIs require client-side anti-bot tokens IAN does not forge; only the site's own UI in the user's profile |
+| NotebookLM, DeepSeek, Qwen, Perplexity | planned | | | | evidence in docs/research |
+
+Login: `ian login <provider>` opens a dedicated Chrome profile with the launch configuration
+Google accepts (see [docs/research/2026-11-05-login-rejection.md](docs/research/2026-11-05-login-rejection.md));
+you sign in yourself, the window closes, and IAN continues over HTTP.
 
 `ian providers` prints the live capability matrix.
 

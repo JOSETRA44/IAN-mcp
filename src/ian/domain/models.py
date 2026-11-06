@@ -62,6 +62,14 @@ class ProviderInfo:
     notes: str = ""
     # Cookie names whose presence proves a signed-in session (login/mint completion).
     auth_cookies: tuple[str, ...] = ()
+    # How `ian login` runs (docs/research/2026-11-05-login-rejection.md):
+    #  "devtools" — DevTools-launched dedicated profile, session read live (Google accepts
+    #               this launch configuration; verified for Gemini);
+    #  "plain"    — completely normal browser, no debugging at all while the human signs in;
+    #               the session is read from the profile afterwards. For services whose
+    #               sign-in rejects DevTools-controlled browsers (claude.ai: "browser not
+    #               verified", 2026-11-05).
+    login_mode: str = "devtools"
 
     def spec(self, capability: Capability) -> CapabilitySpec | None:
         return next((c for c in self.capabilities if c.capability == capability), None)

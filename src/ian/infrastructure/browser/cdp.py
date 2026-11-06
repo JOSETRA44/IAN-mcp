@@ -182,6 +182,40 @@ async def interactive_login(info: ProviderInfo, account: str, timeout_s: int = 6
         await browser.close()
 
 
+async def read_profile_session(info: ProviderInfo, account: str,
+                               minted_by: str = "plain-chrome") -> Credentials:
+    """Read the session a dedicated profile already holds: headless, no navigation, a few
+    seconds, then closed. Nobody is signing in while DevTools is attached."""
+    browser = await _launch("about:blank", profile_dir(info.id, account), headless=True)
+    try:
+        cookies = await browser.cookies()
+    finally:
+        await browser.close()
+    if not _signed_in(info, cookies):
+        raise NeedsUser(f"No signed-in {info.name} session found in IAN's profile.",
+                        hint=f"Run `ian login {info.id}` and finish signing in before closing "
+                             "the window.", provider=info.id)
+    return _to_creds(info, account, cookies, minted_by)
+
+
+async def plain_login(info: ProviderInfo, account: str, timeout_s: int = 900) -> Credentials:
+    """Open the dedicated profile as a completely normal browser (no debugging port, no
+    automation), wait until the user closes it, then read the session it holds."""
+    profile = profile_dir(info.id, account)
+    proc = subprocess.Popen([find_chrome(), f"--user-data-dir={profile}", "--no-first-run",
+                             "--no-default-browser-check", info.home_url],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = time.monotonic() + timeout_s
+    while proc.poll() is None:
+        if time.monotonic() > deadline:
+            proc.terminate()
+            raise NeedsUser("Timed out waiting for the login window to be closed.",
+                            hint=f"Run `ian login {info.id}` again.", provider=info.id)
+        await asyncio.sleep(1)
+    await asyncio.sleep(2)  # let Chrome release the profile lock
+    return await read_profile_session(info, account)
+
+
 class CdpMinter:
     """SessionMinter: headless pass over the dedicated profile to re-issue cookies
     (e.g. Google's PSIDTS), then the browser is closed."""

@@ -65,6 +65,13 @@ def login(
         creds = Credentials(provider=info.id, account=account,
                             cookies=_load_cookie_export(import_file),
                             owner="borrowed" if borrowed else "ian", minted_by="import")
+    elif info.login_mode == "plain":
+        from ian.infrastructure.browser.cdp import plain_login
+
+        typer.echo(f"Opening a normal browser window for {info.name} (IAN's own profile, no "
+                   "automation attached).\nSign in there; when you see your chats, CLOSE the "
+                   "window and IAN will pick up the session.")
+        creds = _run(plain_login(info, account))
     else:
         from ian.infrastructure.browser.cdp import interactive_login
 

@@ -35,6 +35,7 @@ INFO = ProviderInfo(
     home_url=f"{p.BASE}/new",
     login_url=f"{p.BASE}/login",
     auth_cookies=("sessionKey",),
+    login_mode="plain",
     capabilities=(
         CapabilitySpec(Capability.CHAT, _E, (Rung.HTTP,)),
         CapabilitySpec(Capability.CONVERSATION, _E, (Rung.HTTP,)),
