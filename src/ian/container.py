@@ -5,14 +5,27 @@ from __future__ import annotations
 import os
 from functools import cache
 
+from ian.application.context import ContextService
+from ian.application.deliberation import Deliberation
 from ian.application.jobs import JobRunner
 from ian.application.registry import ProviderRegistry
 from ian.application.service import IanService
 from ian.infrastructure import paths
 from ian.infrastructure.browser.cdp import CdpMinter
+from ian.infrastructure.persistence.context_index import SqliteContextIndex
 from ian.infrastructure.persistence.job_store import SqliteJobStore
 from ian.infrastructure.persistence.sqlite_repo import SqliteConversationRepo
 from ian.infrastructure.security.vault import EncryptedFileVault
+
+
+@cache
+def context() -> ContextService:
+    return ContextService(service(), SqliteContextIndex(paths.db_path()))
+
+
+@cache
+def deliberation() -> Deliberation:
+    return Deliberation(service())
 
 
 @cache

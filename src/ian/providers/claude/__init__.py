@@ -33,7 +33,9 @@ from ian.domain.models import (
     Credentials,
     NamedItem,
     ProviderInfo,
+    RemoteConversation,
     Rung,
+    TranscriptMessage,
 )
 from ian.providers._sdk.transport import PageTransport, Transport, with_page_fallback
 from ian.providers._sdk.web import WebSession
@@ -107,6 +109,39 @@ class ClaudeWebAdapter:
 
         await self._run(creds, step)
         return f"authenticated over {used[-1]} (organization resolved)"
+
+    # ---- history (read-only) ---------------------------------------------------------
+
+    async def list_history(self, creds: Credentials, limit: int) -> list[RemoteConversation]:
+        async def step(t: Transport) -> list[RemoteConversation]:
+            org = await self._org(t)
+            r = await t.request("GET", f"{p.BASE}/api/organizations/{org}/chat_conversations",
+                                params={"limit": min(limit, 100)})
+            self._raise_for_response(r)
+            return [RemoteConversation(INFO.id, c["uuid"], c.get("name") or "(untitled)",
+                                       _iso_ts(c.get("updated_at")))
+                    for c in r.json() if isinstance(c, dict) and c.get("uuid")]
+
+        return await self._run(creds, step)
+
+    async def read_history(self, creds: Credentials,
+                           native_id: str) -> list[TranscriptMessage]:
+        async def step(t: Transport) -> list[TranscriptMessage]:
+            org = await self._org(t)
+            r = await t.request(
+                "GET", f"{p.BASE}/api/organizations/{org}/chat_conversations/{native_id}",
+                params={"tree": "True", "rendering_mode": "messages"})
+            self._raise_for_response(r)
+            out = []
+            for m in r.json().get("chat_messages", []):
+                role = "user" if m.get("sender") == "human" else "assistant"
+                text = "\n\n".join(b.get("text", "") for b in m.get("content") or []
+                                    if b.get("type") == "text")
+                if text.strip():
+                    out.append(TranscriptMessage(role, text, _iso_ts(m.get("created_at"))))
+            return out
+
+        return await self._run(creds, step)
 
     async def catalog(self, creds: Credentials) -> Catalog:
         async def step(t: Transport) -> Catalog:
@@ -285,6 +320,18 @@ class ClaudeWebAdapter:
         if etype in ("permission_error", "authentication_error") or status in (401, 403):
             raise NeedsUser("Claude.ai rejected the session.", hint=LOGIN_HINT, provider=INFO.id)
         raise UpstreamError(f"Claude.ai error {etype}: {message[:200]}", provider=INFO.id)
+
+
+def _iso_ts(value: object) -> float:
+    """Provider timestamps (ISO strings or epoch numbers) -> epoch seconds."""
+    if isinstance(value, int | float):
+        return float(value)
+    if isinstance(value, str) and value:
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return 0.0
+    return 0.0
 
 
 def provider() -> ClaudeWebAdapter:

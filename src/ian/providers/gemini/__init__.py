@@ -29,7 +29,9 @@ from ian.domain.models import (
     Credentials,
     ModelOption,
     ProviderInfo,
+    RemoteConversation,
     Rung,
+    TranscriptMessage,
 )
 from ian.infrastructure import paths
 from ian.providers.gemini import protocol as p
@@ -132,6 +134,23 @@ class GeminiAdapter:
                                      "Content-Type":
                                      "application/x-www-form-urlencoded;charset=utf-8"})
         return p.parse_batch(r.text, rpcid) if r.status_code == 200 else None
+
+    # ---- history (read-only) ---------------------------------------------------------
+
+    async def list_history(self, creds: Credentials, limit: int) -> list[RemoteConversation]:
+        found: dict[str, RemoteConversation] = {}
+        async with GoogleWebSession(creds, INFO.name, LOGIN_HINT) as s:
+            for pinned in (True, False):
+                body = await self._rpc(s, p.RPC_LIST_CHATS, p.list_chats_payload(limit, pinned))
+                for cid, title, ts in p.parse_chat_list(body):
+                    found.setdefault(cid, RemoteConversation(INFO.id, cid, title, ts))
+        return list(found.values())
+
+    async def read_history(self, creds: Credentials,
+                           native_id: str) -> list[TranscriptMessage]:
+        async with GoogleWebSession(creds, INFO.name, LOGIN_HINT) as s:
+            body = await self._rpc(s, p.RPC_CHAT_TURNS, p.chat_turns_payload(native_id))
+        return [TranscriptMessage(role, text) for role, text in p.parse_chat_turns(body)]
 
     async def catalog(self, creds: Credentials) -> Catalog:
         async with GoogleWebSession(creds, INFO.name, LOGIN_HINT) as s:

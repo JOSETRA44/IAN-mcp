@@ -15,6 +15,7 @@ import asyncio
 import json
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +31,9 @@ from ian.domain.models import (
     Conversation,
     Credentials,
     ProviderInfo,
+    RemoteConversation,
     Rung,
+    TranscriptMessage,
 )
 from ian.infrastructure import paths
 from ian.providers._sdk.page import Page, classify_page, ephemeral_page
@@ -116,6 +119,35 @@ class ChatGPTAdapter:
             auth = await self._auth(s)
             await self._get_json(s, "/backend-api/me", auth)
         return "authenticated over HTTP (sending uses a short-lived browser)"
+
+    # ---- history (read-only) ---------------------------------------------------------
+
+    async def list_history(self, creds: Credentials, limit: int) -> list[RemoteConversation]:
+        async with self._http(creds) as s:
+            auth = await self._auth(s)
+            data = await self._get_json(s, "/backend-api/conversations", auth, offset=0,
+                                        limit=min(limit, 100), order="updated")
+        return [RemoteConversation(INFO.id, it["id"], it.get("title") or "(untitled)",
+                                   _iso_ts(it.get("update_time")))
+                for it in data.get("items", []) if it.get("id")]
+
+    async def read_history(self, creds: Credentials,
+                           native_id: str) -> list[TranscriptMessage]:
+        async with self._http(creds) as s:
+            auth = await self._auth(s)
+            conv = await self._get_json(s, f"/backend-api/conversation/{native_id}", auth)
+        out = []
+        for m in p.path_to_leaf(conv):
+            role = str((m.get("author") or {}).get("role") or "")
+            if role == "user":
+                text = p.normalize_prompt(p.text_of(m))
+            elif p.is_final_reply(m):
+                text = p.clean_text(p.text_of(m))
+            else:
+                continue  # tool calls, reasoning recaps, memory writes: not conversation
+            if text.strip():
+                out.append(TranscriptMessage(role, text, m.get("create_time")))
+        return out
 
     async def catalog(self, creds: Credentials) -> Catalog:
         async with self._http(creds) as s:
@@ -341,6 +373,18 @@ class ChatGPTAdapter:
             path.write_bytes(r.content)
             out.append(Artifact(kind="image", path=path, mime=mime))
         return out
+
+
+def _iso_ts(value: object) -> float:
+    """Provider timestamps (ISO strings or epoch numbers) -> epoch seconds."""
+    if isinstance(value, int | float):
+        return float(value)
+    if isinstance(value, str) and value:
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return 0.0
+    return 0.0
 
 
 def provider() -> ChatGPTAdapter:

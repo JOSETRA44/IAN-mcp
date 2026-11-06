@@ -203,3 +203,27 @@ class Catalog:
     assistants: list[NamedItem] = field(default_factory=list)
     projects: list[NamedItem] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+
+
+# ---- conversation history as context ------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class RemoteConversation:
+    """A conversation as listed by the provider (the user's own chats included)."""
+
+    provider: str
+    native_id: str
+    title: str
+    updated_at: float  # epoch seconds, as reported by the provider
+
+    @property
+    def conversation_id(self) -> str:
+        return f"{self.provider}:{self.native_id}"
+
+
+@dataclass(frozen=True, slots=True)
+class TranscriptMessage:
+    role: str  # "user" | "assistant"
+    text: str
+    created_at: float | None = None

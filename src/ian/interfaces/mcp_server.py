@@ -17,7 +17,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from ian.container import jobs, service
+from ian.container import context, deliberation, jobs, service
 from ian.domain.errors import IanError
 from ian.domain.models import AskRequest, Attachment
 from ian.infrastructure.security.redact import redact
@@ -84,6 +84,10 @@ async def ian_ask(
         description="Custom assistant id from ian_catalog (ChatGPT GPT 'g-…', Gemini Gem).")
     ] = None,
     project: Annotated[str | None, Field(description="Project id from ian_catalog.")] = None,
+    context_from: Annotated[list[str] | None, Field(
+        description="conversation_ids (from ian_context) whose relevant excerpts are quoted "
+                    "into this turn, with provenance. Prefer this over continuing an "
+                    "unrelated old thread.")] = None,
     account: Annotated[str, Field(description="Account label; 'default' unless the user "
                                               "set up several.")] = "default",
     background: Annotated[bool, Field(
@@ -97,6 +101,8 @@ async def ian_ask(
     for a in attachments:
         if not a.path.is_file():
             raise ToolError(json.dumps({"code": "bad_file", "message": f"Not a file: {a.path}"}))
+    if context_from:
+        prompt = context().context_block(context_from, prompt) + "\n\n---\n\n" + prompt
     request = AskRequest(
         provider=provider, prompt=prompt, account=account, conversation_id=conversation_id,
         files=attachments, model=model, reasoning=reasoning, tools=tuple(tools or ()),
@@ -129,10 +135,27 @@ async def ian_consult(
     providers: Annotated[list[str], Field(min_length=1, max_length=6,
                                           description="Provider ids to ask in parallel.")],
     prompt: Annotated[str, Field(min_length=1, max_length=100_000)],
+    mode: Annotated[Literal["independent", "debate", "plain"], Field(
+        description="independent: blind, neutral, structured positions (default; resists "
+                    "sycophancy). debate: + one round where each sees the others "
+                    "anonymised and criticises/revises. plain: raw answers.")] = "independent",
+    max_words: Annotated[int, Field(ge=40, le=600)] = 160,
+    context_from: Annotated[list[str] | None, Field(
+        description="conversation_ids whose excerpts every analyst receives.")] = None,
 ) -> dict[str, Any]:
-    """Ask several web AIs the same question in parallel and get their answers side by
-    side (each in a new conversation). Failed providers report why instead of failing
-    the whole call."""
+    """Get independent opinions/analyses from several web AIs. Do NOT include your own
+    or the user's preferred answer in `prompt` — state the problem neutrally. Each provider
+    answers in a fresh conversation; failures are reported per provider."""
+    if mode != "plain":
+        from ian.application.deliberation import summarize
+
+        block = context().context_block(context_from, prompt) if context_from else None
+        positions = await deliberation().run(providers, prompt, debate=mode == "debate",
+                                             words=max_words, context=block)
+        return {"mode": mode, "summary": summarize(positions), "positions": [
+            {"provider": p.provider, "conversation_id": p.conversation_id,
+             **({"error": p.error} if p.error else {"initial": p.round1}),
+             **({"final": p.round2} if p.round2 else {})} for p in positions]}
     answers = await service().consult(providers, prompt)
     return {"answers": [
         {"provider": a.provider, "text": _clip(a.result.text, "concise")[0],
@@ -213,6 +236,48 @@ async def ian_job(
                                                          "model", "applied", "artifacts")}
     if job.error:
         out["error"] = job.error
+    return out
+
+
+@mcp.tool(annotations=ToolAnnotations(title="Find context in past chats", read_only_hint=True,
+                                      open_world_hint=True))
+@_tool_errors
+async def ian_context(
+    query: Annotated[str | None, Field(
+        description="What you need to know. Searches the user's conversations across "
+                    "providers (their own chats included) and returns the few most relevant "
+                    "snippets with provenance.")] = None,
+    conversation_id: Annotated[str | None, Field(
+        description="Read relevant excerpts of ONE conversation (optionally focused by "
+                    "query) instead of searching.")] = None,
+    providers: Annotated[list[str] | None, Field(
+        description="Limit to these providers (default: all logged-in ones with history).")
+    ] = None,
+    max_chars: Annotated[int, Field(ge=300, le=12000)] = 2500,
+) -> dict[str, Any]:
+    """Discover what the user already discussed with other AIs, cheaply. Read-only: never
+    modifies a chat. Returns ranked, budgeted snippets — not transcripts. Then either
+    continue that thread (same task) with ian_ask(conversation_id=...) or reuse its
+    knowledge in a NEW turn with ian_ask(context_from=[...])."""
+    ctx = context()
+    if conversation_id:
+        return ctx.excerpts(conversation_id, query, max_chars)
+    if not query:
+        raise ToolError(json.dumps({"code": "bad_request",
+                                    "message": "Give a query or a conversation_id."}))
+    pids = providers or ctx.history_providers()
+    reports = await ctx.ensure_fresh(pids)
+    hits = ctx.search(query, pids, max_chars=max_chars)
+    out: dict[str, Any] = {"results": [
+        {"conversation_id": h.conversation_id, "provider": h.provider, "title": h.title,
+         "updated": h.updated, "origin": h.origin, "snippets": h.snippets} for h in hits]}
+    notes = [f"{r.provider}: {r.error}" for r in reports if r.error] + [
+        f"{r.provider}: {r.deferred} changed chats not indexed yet" for r in reports
+        if r.deferred]
+    if notes:
+        out["notes"] = notes
+    if not hits:
+        out["hint"] = "Nothing relevant found; answer without past context."
     return out
 
 

@@ -17,6 +17,8 @@ from ian.domain.models import (
     Conversation,
     Credentials,
     ProviderInfo,
+    RemoteConversation,
+    TranscriptMessage,
 )
 
 
@@ -47,6 +49,16 @@ class CatalogAdapter(Protocol):
     """Optional: live discovery of models, reasoning levels, tools, assistants, projects."""
 
     async def catalog(self, creds: Credentials) -> Catalog: ...
+
+
+@runtime_checkable
+class HistoryAdapter(Protocol):
+    """Optional, READ-ONLY access to the account's conversations (IAN never writes here)."""
+
+    async def list_history(self, creds: Credentials, limit: int) -> list[RemoteConversation]: ...
+
+    async def read_history(self, creds: Credentials,
+                           native_id: str) -> list[TranscriptMessage]: ...
 
 
 class StreamingAdapter(ProviderAdapter, Protocol):

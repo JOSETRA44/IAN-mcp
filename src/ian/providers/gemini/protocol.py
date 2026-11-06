@@ -229,3 +229,45 @@ def model_headers(model_id: str, number: int, capacity: int, field: int) -> dict
         "x-goog-ext-73010989-jspb": "[0]",
         "x-goog-ext-73010990-jspb": "[0,0,0]",
     }
+
+
+# ---- history (knowledge from gemini_webapi: MaZiqc list, hNvQHb turns) ---------------
+
+RPC_LIST_CHATS = "MaZiqc"
+RPC_CHAT_TURNS = "hNvQHb"
+
+
+def list_chats_payload(limit: int, pinned: bool) -> str:
+    return json.dumps([limit, None, [1 if pinned else 0, None, 1]])
+
+
+def parse_chat_list(body: Any) -> list[tuple[str, str, float]]:
+    """[(cid, title, epoch_seconds)] from a MaZiqc answer (body[2])."""
+    out = []
+    for c in _at(body, 2) or []:
+        cid = _at(c, 0)
+        if not isinstance(cid, str) or not cid:
+            continue
+        ts = _at(c, 5)
+        seconds = float(ts[0]) if isinstance(ts, list) and ts and isinstance(ts[0], int | float) \
+            else 0.0
+        out.append((cid, str(_at(c, 1) or "(untitled)"), seconds))
+    return out
+
+
+def chat_turns_payload(cid: str, limit: int = 50) -> str:
+    return json.dumps([cid, limit, None, 1, [1], [4], None, 1])
+
+
+def parse_chat_turns(body: Any) -> list[tuple[str, str]]:
+    """[(role, text)] oldest first from a hNvQHb answer (turns come newest first)."""
+    out: list[tuple[str, str]] = []
+    for turn in reversed(_at(body, 0) or []):
+        user = _at(turn, 2, 0, 0)
+        if isinstance(user, str) and user.strip():
+            out.append(("user", user))
+        cand = _at(turn, 3, 0, 0)
+        answer = _at(cand, 22, 0) or _at(cand, 1, 0)
+        if isinstance(answer, str) and answer.strip():
+            out.append(("assistant", _GEMINI_PLACEHOLDER.sub("", _GEMINI_CITE.sub("", answer))))
+    return out

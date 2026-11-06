@@ -175,11 +175,52 @@ def ask(
 
 
 @app.command()
-def consult(prompt: str, providers: Annotated[list[str], typer.Option("--provider", "-p")]) -> None:
-    """Same prompt to several providers in parallel."""
-    for a in _run(_svc().consult(providers, prompt)):
-        typer.secho(f"── {a.provider} ──", bold=True)
-        typer.echo(a.result.text if a.result else f"error: {a.error}")
+def consult(prompt: str, providers: Annotated[list[str], typer.Option("--provider", "-p")],
+            mode: Annotated[str, typer.Option(help="independent | debate | plain")] =
+            "independent", words: int = 160) -> None:
+    """Independent (blind, neutral, structured) opinions from several providers."""
+    if mode == "plain":
+        for a in _run(_svc().consult(providers, prompt)):
+            typer.secho(f"── {a.provider} ──", bold=True)
+            typer.echo(a.result.text if a.result else f"error: {a.error}")
+        return
+    from ian.application.deliberation import summarize
+    from ian.container import deliberation
+
+    positions = _run(deliberation().run(providers, prompt, debate=mode == "debate",
+                                        words=words))
+    typer.echo(json.dumps({"summary": summarize(positions), "positions": [
+        {"provider": p.provider, "initial": p.round1, "final": p.round2, "error": p.error}
+        for p in positions]}, ensure_ascii=False, indent=1))
+
+
+@app.command()
+def context(query: Annotated[str | None, typer.Argument()] = None,
+            conversation: Annotated[str | None, typer.Option("--conversation", "-c")] = None,
+            provider: Annotated[list[str] | None, typer.Option("--provider", "-p")] = None,
+            sync: Annotated[bool, typer.Option(help="Force a history sync first.")] = False,
+            max_chars: int = 2500) -> None:
+    """Search the user's past conversations (all providers) or read excerpts of one."""
+    from dataclasses import asdict
+
+    from ian.container import context as ctx_factory
+
+    ctx = ctx_factory()
+    if conversation:
+        typer.echo(json.dumps(ctx.excerpts(conversation, query, max_chars), ensure_ascii=False,
+                              indent=1))
+        return
+    pids = provider or ctx.history_providers()
+    if sync:
+        for pid in pids:
+            typer.secho(f"sync {pid}: {asdict(_run(ctx.sync(pid)))}", fg="bright_black",
+                        err=True)
+    else:
+        for r in _run(ctx.ensure_fresh(pids)):
+            typer.secho(f"sync {r.provider}: {asdict(r)}", fg="bright_black", err=True)
+    if query:
+        typer.echo(json.dumps([asdict(h) for h in ctx.search(query, pids, max_chars=max_chars)],
+                              ensure_ascii=False, indent=1))
 
 
 @app.command()
