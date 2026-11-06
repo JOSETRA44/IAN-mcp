@@ -98,8 +98,10 @@ async def test_cache_expires(tmp_path, vault):
 def test_judgements_count_only_what_people_marked():
     class Src(_Src):
         def verdicts_since(self, since):
-            return [("p", "A", "preferred"), ("p", "B", None), ("q", "A", "wrong")]
+            return [("p", "A", "preferred", "ui"), ("p", "B", None, None),
+                    ("q", "A", "wrong", "ui"), ("q", "B", "preferred", "mcp")]
 
     m = MetricsService(Src([]), clock=lambda: 2000)
     assert m.judgements() == {"p": {"preferred": 1, "unrated": 1}, "q": {"wrong": 1}}
+    assert m.judgements(by="agent") == {"q": {"preferred": 1}}
     assert MetricsService(_Src([])).judgements() == {}

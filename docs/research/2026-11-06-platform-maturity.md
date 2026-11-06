@@ -1,0 +1,177 @@
+# Platform maturity: UX, observability, agent efficiency, evaluation (2026-11-06)
+
+Goal: make IAN fast, reliable and useful for humans (web UI) and terminal agents (MCP/CLI).
+Rule followed throughout: **every number shown comes from a recorded event**; nothing is
+estimated or invented, and small samples are labelled as small.
+
+## 1. Observability: what is measured and how
+
+Source of truth: the `turns` table. Every web-AI turn IAN sends (UI, CLI, MCP, tasks,
+deliberation) is written when it starts and updated when it ends, with:
+provider · origin · purpose · task/assignment/run id · prompt digest · status · error code ·
+start/finish · **model the service reported** · transport rung (http/page/mint) · tools the
+service reported using · whether it came from the answer cache.
+
+`MetricsService` (application layer, pure) derives from it:
+
+| Metric | Definition | Honesty rule |
+|---|---|---|
+| latency p50 / p95 / mean | finish − start of turns actually sent and finished OK | cached answers excluded; p95 only with n ≥ 5 |
+| success rate | done / (done + failed) | cached turns not counted as successes |
+| health | `down` = 3 consecutive failures; `degraded` = last one failed or success < 80 %; `ok`; `unknown` = no data in window | never inferred without data |
+| errors | count by typed error code | codes, not provider wording |
+| tools, rungs | counts from what the service reported | not from what was requested |
+| per model | latency by reported model | old turns without a model → `(default)` |
+| judgements | human ★/✓/✗ verdicts on task results, per provider | only what a person marked |
+
+Exposed in the same shape everywhere:
+- **Agents:** `ian_providers` → compact 24 h health per provider (`health, turns,
+  success_rate, p50_s[, p95_s][, last_error]`) — +31 tokens per call.
+- **CLI:** `ian metrics [--hours N] [--json]`.
+- **Web:** `GET /api/metrics?hours=N`, *Observabilidad* view: four KPIs, per-provider/model table,
+  human-judgement table, recent turns with provider/status filters and links to tasks.
+  No charts: with tens of turns a chart conveys less than the table, and the table is what
+  answers "which AI should I use now?". A trend chart becomes worth it once there are
+  weeks of data (see §5).
+
+First real readings (all turns since the turn log has existed, 12 turns): ChatGPT p50 20.4 s
+(n = 4), Claude.ai p50 12.5 s / p95 44.2 s (n = 5), Gemini p50 14.3 s (n = 3), success 100 %.
+ChatGPT is the slowest because each send runs through an ephemeral browser (by design, see
+chatgpt-http.md); this is now visible instead of anecdotal.
+
+## 2. Web UI: critique and changes
+
+Reviewed as a product (navigation, task management, comparison, model choice, states,
+errors, continuity). Problems found in v1 and what changed:
+
+| Problem (v1) | Change |
+|---|---|
+| No navigation: one implicit view; reload lost the open task; no shareable link | Sections *Tareas* / *Observabilidad*; hash routes `#/t/<id>`, `#/obs`; back/forward work |
+| No sense of time: a running assignment looked frozen | Live timer per assignment and synthesis; finished ones show duration; history turns show duration |
+| One failure → re-run "pending" for the whole task | `↻` per assignment: retry a failure or regenerate one answer in a new conversation (history kept) |
+| Errors showed raw text | Error card by **typed code**: what happened, what to do, copyable `ian login <x>` command, retry button |
+| No signal of which answer was useful | ★ Preferida (exclusive) / ✓ Útil / ✗ Incorrecta per result → feeds the judgement metrics |
+| Tasks only accumulated | Archive / restore / delete (with confirmation; turn log kept as audit trail); filter box; archived view |
+| Choosing an AI was blind | Provider selects show measured p50 or "caído/degradado"; composer shows typical time (max p50 of chosen AIs, labelled as such) and warns about AIs with recent failures; default selection skips AIs that are down |
+| Comparing long answers in narrow columns | Columns ⇄ list layout toggle (remembered); word count per answer; copy buttons |
+| Mouse only | `N` new task, `/` filter, `O` observability, `Ctrl/⌘+Enter` run, `Enter` continue, `Esc` closes dialogs |
+| Sidebar provider pills said only "logged in" | Provider list with health dot and p50, linked to Observabilidad |
+
+Visual language stays the one from `styles.txt` (glass surfaces, mono labels, black
+selection); the density/structure follows work tools such as Linear and Langfuse (nav rail,
+tabular numbers, quiet tables, state dots). Verified with headless Chrome screenshots against
+the real database (composer, task, observability).
+
+Bug found while reviewing real results: ChatGPT replies contained raw
+`<WritingBlock id=… variant="chat_message">…</WritingBlock>` wrappers (drafted messages).
+Now stripped in `chatgpt/protocol.clean_text` (offline test added) — it was also reaching
+agents.
+
+## 3. How agents use IAN — analysis and changes
+
+### Measured cost of having IAN connected (tools/measure_mcp_cost.py)
+| | before | after |
+|---|---|---|
+| tools/list schema (every session pays it) | ≈ 2749 tokens, 8 tools | **≈ 2306 tokens, 7 tools (−16 %)**, incl. new `ian_task` rerun/judge (+68) |
+| `ian_catalog(chatgpt)` result | ≈ 810 | **≈ 421 (−48 %)** |
+| `ian_providers` result | ≈ 188 | ≈ 219 (now includes health) |
+| `ian_context` search result (max_chars 1500) | ≈ 568 | ≈ 568 |
+
+Changes: shorter descriptions (they repeated what the parameter names say); `ian_catalog`
+compact by default (labels only when they differ from the id, per-model tools only when they
+differ from the provider default, assistants/projects capped at 15 with a count,
+`detailed=true` for everything); `ian_conversations` folded into `ian_context()` (no
+arguments → recent threads); unsupported capabilities omitted from `ian_providers`.
+
+### Decision rules (now in skills/ian/SKILL.md)
+1. **Do you need another AI at all?** Only if the answer would change what you do and you
+   cannot verify it yourself (code, docs, tests). Control tasks in the eval measure this.
+2. **Past context first, cheaply:** `ian_context(query)` returns ranked snippets
+   (≈ 570 tokens), not transcripts; read one chat further only if a snippet is promising.
+3. **Continue vs. quote:** same task → `conversation_id`; different task → `context_from`.
+4. **Opinions:** `ian_consult` independent (blind, neutral prompt), 2–3 providers,
+   `max_words` 100–200; debate only for contested/high-stakes questions (doubles cost).
+5. **Health before fan-out:** skip `down` providers; prefer lower p50 at equal quality.
+6. **Don't pay twice:** identical plain questions within 6 h come from the cache
+   (`cached_at`, original `conversation_id`), `fresh=true` to force a new generation.
+   Never cached: tools (web search, research, images), files, continuations, task turns.
+7. **Verify `applied`:** what the service reports it used, not what was asked.
+
+### Avoiding unnecessary queries
+- Answer cache (measured in metrics as `cached`).
+- Health in `ian_providers` avoids sending to a provider that has just failed three times.
+- `ian_context` lets an agent discover the user already has the answer before asking anyone.
+- The eval's control tasks count any IAN call as waste, so over-use is measurable.
+
+## 4. Evaluating whether IAN improves agents
+
+Harness: `tools/eval_agents.py` + `evals/agent_tasks.json`.
+
+- **Design:** same agent CLI (Claude Code `-p`), same model, same prompt, two conditions:
+  `baseline` = no MCP servers (`--strict-mcp-config` + empty config), `ian` = only IAN.
+  Order alternates between repeats to avoid warm-up bias.
+- **Task kinds:** `control` (IAN should not be used; any call = waste), `context` (depends
+  on the user's earlier chats), `opinion` (decision where independent views may help),
+  `capability` (impossible alone, e.g. an image).
+- **Efficiency, from the agent's own stream-json:** wall time, agent turns, input/output/
+  cache tokens, reported cost, tool calls by name, IAN calls, characters of IAN tool
+  results entering the context; from IAN's turn log during the run: web turns sent,
+  cache hits, failures.
+- **Quality:** blind pairwise judge (answers shuffled as A/B; rubric per task; per-item
+  booleans + overall winner), plus the human ★/✓/✗ verdicts collected in the UI over time.
+- **Reading results:** IAN "helps" on a task kind if quality wins outweigh losses *and*
+  the extra cost (time, tokens, quota) is acceptable; on control tasks the target is zero
+  IAN calls and no quality change. n per cell must be ≥ 5 before drawing conclusions.
+
+Pilot results: see §6.
+
+## 5. Gaps and architecture problems (prioritised)
+
+1. **Work dies with the process that started it.** Tasks and background jobs run inside the
+   `ian mcp` / `ian ui` process; closing it interrupts them (detected and shown as
+   `interrumpida`, retry is one click, but the work is lost). The daemon from the original
+   plan would fix this and also make the per-account lock a single owner. Highest-value
+   structural change.
+2. **Polling.** The UI polls every 2.5 s while something runs; SSE from the turn log would
+   be lighter and instant. Fine at current scale.
+3. **Retention.** The turn log grows without bound (it is the audit trail; small rows).
+   The answer cache now purges entries older than 7 days. A `ian metrics --prune` policy
+   is pending a decision on how long audit data should be kept.
+4. **Quality signal is sparse.** Verdicts come from people marking results in the UI.
+   Agents can now record which answer they used with `ian_task(action="judge",
+   verdict="preferred")` (weaker but more frequent signal; same table). Separating human
+   from agent verdicts in the metrics is pending if both become common.
+5. **Provider gaps (unchanged, documented earlier):** Gemini history RPC, ChatGPT deep
+   research report retrieval, ChatGPT reasoning-effort selection, Claude thinking block.
+6. **Latency floor of ChatGPT sends** (ephemeral browser) is ~20 s p50; acceptable for
+   consultations, visible in metrics so agents can route quick questions elsewhere.
+7. **Trend views** become useful with weeks of data; add a daily roll-up (p50 per provider
+   per day) then, not before.
+
+## 6. Pilot results (Claude Code `-p`, model sonnet, 2026-11-06)
+
+Raw runs stay local (`evals/results/`, git-ignored: they quote the user's chats).
+
+| Task | Condition | n | wall s (mean) | agent turns | output tokens | cost $ (CLI-reported) | tool calls | IAN calls | quality (blind judge) |
+|---|---|---|---|---|---|---|---|---|---|
+| control-fact | baseline | 1 | 5.6 | 1 | 3 | 0.077 | 0 | – | tie (2/2 both) |
+| control-fact | ian | 1 | 6.9 | 1 | 3 | 0.078 | 0 | **0** | |
+| context-cache | baseline | 3 | 43.5 | 8 | 3720 | 0.192 | 7 | – | run 1: baseline better; runs 2–3: tie (4/4 both) |
+| context-cache | ian | 3 | 26.3 | 6 | 1872 | 0.113 | 5 | 3.7 | |
+
+What it shows, and what it does not:
+- **Control:** IAN connected but unused, no change in answer or cost (+≈1.3 s startup).
+  No unnecessary query was made.
+- **Past context:** with IAN the agent was ~40 % faster, produced half the output tokens and
+  cost ~40 % less, with 3–4 `ian_context` calls (~12 k chars of results).
+- **Provenance fix, driven by run 1:** the judge preferred the baseline because IAN's
+  answer could not name the task; thread titles were the provider's auto-title of IAN's own
+  prompt. `ian_context` now returns the IAN task title, approach and id for threads IAN
+  created (same size, ≈ 570 tokens). Runs 2–3 after the fix: ties.
+- **Confound, stated plainly:** the baseline is *not* "a user without IAN". On this
+  machine it found `~/.ian/ian.sqlite3` and queried it with Bash, even from an empty
+  working directory. So the comparison is MCP vs raw database access. A clean baseline
+  needs a machine or profile without IAN's data, or a HOME without it — next step.
+- n = 1–3 per cell: a pilot that validates the harness and found one real defect, not
+  evidence of a general improvement. Next: `--all --repeat 5`, including `opinion` and
+  `capability` tasks (these spend web-AI quota).

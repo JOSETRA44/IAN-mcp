@@ -113,7 +113,8 @@ async def test_verdicts_archive_delete(ts):
     assert [x.verdict for x in t.assignments] == ["useful", "preferred"]
     with pytest.raises(ConversationNotFound):
         service.judge(task.id, a, "great")
-    assert sorted(v for _, _, v in repo.verdicts_since(0)) == ["preferred", "useful"]
+    assert sorted(v for _, _, v, _ in repo.verdicts_since(0)) == ["preferred", "useful"]
+    assert service.judge(task.id, a, "wrong", by="mcp").assignments[0].verdict_by == "mcp"
     service.archive(task.id)
     assert repo.tasks(ws.id) == [] and repo.tasks(ws.id, archived=True)[0].id == task.id
     service.delete(task.id)
@@ -131,3 +132,15 @@ def test_tasks_table_gains_archived_column(tmp_path):
         c.execute("INSERT INTO tasks VALUES ('t1','w','T','b','[]',NULL,1,2)")
     repo = SqliteWorkspaceRepo(db)
     assert repo.task("t1").archived is False and repo.tasks("w")[0].id == "t1"
+
+
+async def test_conversation_provenance_points_to_task_and_approach(ts):
+    service, _ = ts
+    ws = service.create_workspace("W")
+    task = service.create_task(ws.id, "Caché API", "brief", [AssignmentSpec("fake", "Crítico")])
+    service.run(task.id)
+    done = await service.wait(task.id, timeout=10)
+    cid = done.assignments[0].conversation_id
+    assert service.task_of_conversation(cid) == {"task_id": task.id, "task": "Caché API",
+                                                 "approach": "Crítico"}
+    assert service.task_of_conversation("fake:someone-elses-chat") is None

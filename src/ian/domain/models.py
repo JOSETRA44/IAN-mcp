@@ -310,6 +310,7 @@ class Assignment:
     finished_at: float | None = None
     # Human judgement of the result (evaluation signal): preferred | useful | wrong.
     verdict: str | None = None
+    verdict_by: str | None = None  # "ui" (a person) | "mcp" (an agent)
 
 
 @dataclass(slots=True)

@@ -258,21 +258,26 @@ async def ian_context(
     No query and no conversation_id → IAN's recent threads. Then continue a thread
     (ian_ask conversation_id) or quote it into a new one (ian_ask context_from)."""
     ctx = context()
+    origin = tasks().task_of_conversation  # provenance: which IAN task made a thread
     if conversation_id:
-        return ctx.excerpts(conversation_id, query, max_chars)
+        out = ctx.excerpts(conversation_id, query, max_chars)
+        if (t := origin(conversation_id)):
+            out["ian_task"] = t
+        return out
     if not query:
         convs = service().list_conversations(providers[0] if providers and
                                              len(providers) == 1 else None, 15)
         return {"recent": [
-            {"conversation_id": c.id, "title": c.title, "turns": c.turns,
+            {"conversation_id": c.id, **_titled(c.title, origin(c.id)), "turns": c.turns,
              "updated": c.updated_at.isoformat(timespec="minutes")}
             for c in convs if not providers or c.provider in providers]}
     pids = providers or ctx.history_providers()
     reports = await ctx.ensure_fresh(pids)
     hits = ctx.search(query, pids, max_chars=max_chars)
     out: dict[str, Any] = {"results": [
-        {"conversation_id": h.conversation_id, "provider": h.provider, "title": h.title,
-         "updated": h.updated, "origin": h.origin, "snippets": h.snippets} for h in hits]}
+        {"conversation_id": h.conversation_id, "provider": h.provider,
+         **_titled(h.title, origin(h.conversation_id)), "updated": h.updated,
+         "origin": h.origin, "snippets": h.snippets} for h in hits]}
     notes = [f"{r.provider}: {r.error}" for r in reports if r.error] + [
         f"{r.provider}: {r.deferred} changed chats not indexed yet" for r in reports
         if r.deferred]
@@ -283,6 +288,15 @@ async def ian_context(
     return out
 
 
+def _titled(title: str, task: dict[str, Any] | None) -> dict[str, Any]:
+    """Threads IAN created for a task are titled by the service from IAN's own prompt
+    ("You are one of several AIs…"), which says nothing; the task is the real title."""
+    if not task:
+        return {"title": title}
+    return {"title": task["task"] + (f" · {task['approach']}" if task.get("approach") else ""),
+            "ian_task": task["task_id"]}
+
+
 def _task_summary(t, chars: int = 1200) -> dict[str, Any]:
     return {"task_id": t.id, "title": t.title, "status": t.status,
             "assignments": [{"assignment_id": a.id, "provider": a.provider,
@@ -290,6 +304,7 @@ def _task_summary(t, chars: int = 1200) -> dict[str, Any]:
                              **({"result": _clip(a.result or "", "concise")[0][:chars]}
                                 if a.result else {}),
                              **({"applied": a.applied} if a.applied else {}),
+                             **({"verdict": a.verdict} if a.verdict else {}),
                              **({"error": a.error} if a.error else {})}
                             for a in t.assignments],
             **({"synthesis": {k: (v[:chars * 2] if k == "text" and isinstance(v, str) else v)
@@ -301,8 +316,8 @@ def _task_summary(t, chars: int = 1200) -> dict[str, Any]:
                                       open_world_hint=True, destructive_hint=False))
 @_tool_errors
 async def ian_task(
-    action: Literal["workspaces", "create", "status", "list", "run", "continue", "review",
-                    "synthesize"],
+    action: Literal["workspaces", "create", "status", "list", "run", "rerun", "continue",
+                    "review", "synthesize", "judge"],
     workspace_id: str | None = None,
     workspace_name: Annotated[str | None, Field(
         description="create without workspace_id: create/reuse by name.")] = None,
@@ -315,10 +330,14 @@ async def ian_task(
     assignment_id: str | None = None,
     prompt: Annotated[str | None, Field(description="continue: follow-up.")] = None,
     provider: Annotated[str | None, Field(description="synthesize: who compares.")] = None,
+    verdict: Annotated[Literal["preferred", "useful", "wrong"] | None, Field(
+        description="judge: which result you used (preferred) or found useful/wrong.")
+    ] = None,
     wait_seconds: Annotated[int, Field(ge=0, le=900)] = 0,
 ) -> dict[str, Any]:
     """Persistent multi-AI tasks shared with the web UI (`ian ui`): one AI per approach,
-    then continue, cross-review or synthesize. Runs in background; wait_seconds or poll."""
+    then continue, rerun one, cross-review, synthesize, or judge a result. Runs in
+    background; wait_seconds or poll."""
     from ian.application.tasks import AssignmentSpec
 
     ts = tasks()
@@ -347,6 +366,10 @@ async def ian_task(
         raise ToolError(json.dumps({"code": "bad_request", "message": "task_id is required"}))
     elif action == "run":
         task = ts.run(task_id, origin="mcp")
+    elif action == "rerun":
+        task = ts.rerun(task_id, assignment_id or "", origin="mcp")
+    elif action == "judge":
+        task = ts.judge(task_id, assignment_id or "", verdict, by="mcp")
     elif action == "continue":
         task = ts.continue_assignment(task_id, assignment_id or "", prompt or "", origin="mcp")
     elif action == "review":

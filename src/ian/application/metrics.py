@@ -84,15 +84,21 @@ class MetricsService:
         self.source = source
         self.clock = clock
 
-    def judgements(self, hours: float = 24 * 30) -> dict[str, dict[str, int]]:
-        """Human verdicts on task results per provider (preferred / useful / wrong /
-        unrated). Only counts what a person actually marked."""
+    def judgements(self, hours: float = 24 * 30,
+                   by: str = "human") -> dict[str, dict[str, int]]:
+        """Verdicts on task results per provider (preferred / useful / wrong / unrated).
+        by="human" counts what a person marked in the UI; by="agent" what agents recorded
+        via MCP. Unrated results count only in the human view."""
         fn = getattr(self.source, "verdicts_since", None)
         if fn is None:
             return {}
         out: dict[str, Counter] = defaultdict(Counter)
-        for provider, _approach, verdict in fn(self.clock() - hours * 3600):
-            out[provider][verdict or "unrated"] += 1
+        for provider, _approach, verdict, who in fn(self.clock() - hours * 3600):
+            agent = who == "mcp"
+            if by == "agent" and agent:
+                out[provider][verdict] += 1
+            elif by == "human" and not agent:
+                out[provider][verdict or "unrated"] += 1
         return {p: dict(c) for p, c in sorted(out.items())}
 
     def providers(self, hours: float = 24 * 7) -> list[ProviderMetrics]:
@@ -165,6 +171,7 @@ class MetricsService:
                        "success_rate": round(sum(m.done for m in ms) / sent, 3) if sent else None},
             "providers": [asdict(m) for m in ms],
             "judgements": self.judgements(max(hours, 24 * 30)),
+            "agent_judgements": self.judgements(max(hours, 24 * 30), by="agent"),
             "recent": self.recent(hours),
         }
 

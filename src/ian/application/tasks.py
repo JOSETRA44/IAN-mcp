@@ -146,7 +146,8 @@ class TaskService:
 
     VERDICTS = ("preferred", "useful", "wrong")
 
-    def judge(self, task_id: str, assignment_id: str, verdict: str | None) -> Task:
+    def judge(self, task_id: str, assignment_id: str, verdict: str | None,
+              by: str = "ui") -> Task:
         """Record a human judgement of one result. `preferred` is exclusive per task."""
         if verdict is not None and verdict not in self.VERDICTS:
             raise ConversationNotFound(f"Verdict must be one of {', '.join(self.VERDICTS)}.")
@@ -156,7 +157,7 @@ class TaskService:
             for a in task.assignments:
                 if a.verdict == "preferred":
                     a.verdict = "useful"
-        target.verdict = verdict
+        target.verdict, target.verdict_by = verdict, (by if verdict else None)
         self.repo.save_task(task)
         return task
 
@@ -221,6 +222,21 @@ class TaskService:
                 return task
             await asyncio.sleep(1.5)
         return self.get(task_id)
+
+    def task_of_conversation(self, conversation_id: str) -> dict[str, Any] | None:
+        """Provenance for context results: which IAN task (and approach) produced this
+        conversation, from the turn log. None for the user's own chats."""
+        log = getattr(self.svc, "turn_log", None)
+        if log is None:
+            return None
+        for r in log.for_conversation(conversation_id):
+            if not r.task_id or (task := self.repo.task(r.task_id)) is None:
+                continue
+            a = next((x for x in task.assignments if x.id == r.assignment_id), None)
+            role = a.approach if a else ("synthesis" if r.purpose == "task:synthesis" else None)
+            return {"task_id": task.id, "task": task.title,
+                    **({"approach": role} if role else {})}
+        return None
 
     def trace(self, task_id: str) -> list[dict[str, Any]]:
         log = getattr(self.svc, "turn_log", None)

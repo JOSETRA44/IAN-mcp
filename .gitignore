@@ -10,3 +10,4 @@ vault/
 profiles/
 cookies*.json
 auth.json
+evals/results/

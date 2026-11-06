@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS turns (
   run_id TEXT, error_code TEXT, finished_at REAL);
 CREATE INDEX IF NOT EXISTS ix_turns_task ON turns(task_id, started_at);
 CREATE INDEX IF NOT EXISTS ix_turns_conv ON turns(conversation_id, started_at);
+CREATE INDEX IF NOT EXISTS ix_turns_started ON turns(started_at);
 """
 _TURN_COLUMNS = ("id", "provider", "origin", "purpose", "prompt_digest", "prompt_head",
                  "status", "started_at", "conversation_id", "task_id", "assignment_id",
@@ -130,9 +131,9 @@ class SqliteWorkspaceRepo:
             c.execute("DELETE FROM assignments WHERE task_id=?", (task_id,))
             c.execute("DELETE FROM tasks WHERE id=?", (task_id,))
 
-    def verdicts_since(self, since: float) -> list[tuple[str, str, str | None]]:
-        """(provider, approach, verdict) of every finished assignment in tasks updated
-        since `since`."""
+    def verdicts_since(self, since: float) -> list[tuple[str, str, str | None, str | None]]:
+        """(provider, approach, verdict, verdict_by) of every finished assignment in tasks
+        updated since `since`."""
         with closing(self._c()) as c:
             rows = c.execute("SELECT a.data FROM assignments a JOIN tasks t ON t.id=a.task_id "
                              "WHERE t.updated_at>=?", (since,)).fetchall()
@@ -140,7 +141,8 @@ class SqliteWorkspaceRepo:
         for (data,) in rows:
             d = json.loads(data)
             if d.get("status") == "done":
-                out.append((d["provider"], d.get("approach", ""), d.get("verdict")))
+                out.append((d["provider"], d.get("approach", ""), d.get("verdict"),
+                            d.get("verdict_by")))
         return out
 
     # ---- turn log --------------------------------------------------------------------

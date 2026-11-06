@@ -35,7 +35,11 @@ class SqliteAnswerCache:
             return None
         return json.loads(row[0]), row[1]
 
+    RETENTION_S = 7 * 24 * 3600  # longer than any sensible TTL; keeps the table small
+
     def put(self, key: str, provider: str, result: dict[str, Any]) -> None:
+        now = time.time()
         with closing(sqlite3.connect(self.db, timeout=10)) as c, c:
             c.execute("INSERT OR REPLACE INTO answer_cache VALUES (?,?,?,?)",
-                      (key, provider, json.dumps(result, ensure_ascii=False), time.time()))
+                      (key, provider, json.dumps(result, ensure_ascii=False), now))
+            c.execute("DELETE FROM answer_cache WHERE created_at < ?", (now - self.RETENTION_S,))
