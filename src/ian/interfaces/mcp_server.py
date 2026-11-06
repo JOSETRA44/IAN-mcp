@@ -71,6 +71,19 @@ async def ian_ask(
     files: Annotated[list[str] | None, Field(
         description="Absolute paths of local files to attach (if the provider supports files).")
     ] = None,
+    model: Annotated[str | None, Field(
+        description="Model id from ian_catalog (e.g. 'gpt-6-thinking', 'claude-opus-5-5').")
+    ] = None,
+    reasoning: Annotated[str | None, Field(
+        description="Reasoning level listed for that model in ian_catalog "
+                    "(ChatGPT: standard/extended; Claude: off/extended).")] = None,
+    tools: Annotated[list[str] | None, Field(
+        description="Service tools to enable: web_search, deep_research, image_generation "
+                    "(only those ian_catalog lists for the provider).")] = None,
+    assistant: Annotated[str | None, Field(
+        description="Custom assistant id from ian_catalog (ChatGPT GPT 'g-…', Gemini Gem).")
+    ] = None,
+    project: Annotated[str | None, Field(description="Project id from ian_catalog.")] = None,
     account: Annotated[str, Field(description="Account label; 'default' unless the user "
                                               "set up several.")] = "default",
     response_format: Literal["concise", "detailed"] = "concise",
@@ -81,13 +94,17 @@ async def ian_ask(
     for a in attachments:
         if not a.path.is_file():
             raise ToolError(json.dumps({"code": "bad_file", "message": f"Not a file: {a.path}"}))
-    result = await service().ask(AskRequest(provider=provider, prompt=prompt, account=account,
-                                            conversation_id=conversation_id, files=attachments))
+    result = await service().ask(AskRequest(
+        provider=provider, prompt=prompt, account=account, conversation_id=conversation_id,
+        files=attachments, model=model, reasoning=reasoning, tools=tuple(tools or ()),
+        assistant=assistant, project=project))
     text, truncated = _clip(result.text, response_format)
     out: dict[str, Any] = {"provider": result.provider, "text": text,
                            "conversation_id": result.conversation_id}
     if truncated:
         out["truncated"] = True
+    if result.applied:
+        out["applied"] = result.applied  # what the service reported it actually used
     if result.artifacts:
         out["artifacts"] = [{"kind": a.kind, "url": a.url, "path": str(a.path) if a.path else None}
                             for a in result.artifacts]

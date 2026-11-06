@@ -7,13 +7,21 @@ rejected the user must sign in again. Browser challenges are reported, never sol
 
 from __future__ import annotations
 
+import mimetypes
 import os
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any, TypeVar
 
-from ian.domain.errors import Challenge, NeedsUser, ProtocolDrift, QuotaExhausted, UpstreamError
+from ian.domain.errors import (
+    CapabilityUnsupported,
+    Challenge,
+    NeedsUser,
+    ProtocolDrift,
+    QuotaExhausted,
+    UpstreamError,
+)
 from ian.domain.models import (
     AskRequest,
     AskResult,
@@ -44,8 +52,10 @@ INFO = ProviderInfo(
     capabilities=(
         CapabilitySpec(Capability.CHAT, _V, (Rung.HTTP, Rung.PAGE), "2026-11-05"),
         CapabilitySpec(Capability.CONVERSATION, _V, (Rung.HTTP, Rung.PAGE), "2026-11-05"),
-        CapabilitySpec(Capability.FILES, _U, notes="upload endpoint: planned"),
-        CapabilitySpec(Capability.MODEL_SELECTION, _U, notes="account default model"),
+        CapabilitySpec(Capability.FILES, _V, (Rung.HTTP, Rung.PAGE), "2026-11-05",
+                       notes="text inline; images/PDF uploaded"),
+        CapabilitySpec(Capability.WEB_SEARCH, _V, (Rung.HTTP, Rung.PAGE), "2026-11-05"),
+        CapabilitySpec(Capability.MODEL_SELECTION, _V, (Rung.HTTP, Rung.PAGE), "2026-11-05"),
     ),
     notes="claude.ai web session (sessionKey); not the Anthropic API.",
 )
@@ -119,6 +129,7 @@ class ClaudeWebAdapter:
 
     async def ask(self, request: AskRequest, creds: Credentials,
                   conversation: Conversation | None) -> tuple[AskResult, dict[str, Any]]:
+        self._check_options(request)
         initial = dict(conversation.state) if conversation else {}
 
         async def step(t: Transport) -> tuple[AskResult, dict[str, Any]]:
@@ -127,13 +138,28 @@ class ClaudeWebAdapter:
             conv_api = f"{p.BASE}/api/organizations/{org}/chat_conversations"
             if not state.get("conv"):
                 conv = str(uuid.uuid4())
-                r = await t.request("POST", conv_api, json={
-                    "uuid": conv, "name": f"IAN {datetime.now(UTC):%Y-%m-%d %H:%M}"})
+                create: dict[str, Any] = {"uuid": conv,
+                                          "name": f"IAN {datetime.now(UTC):%Y-%m-%d %H:%M}"}
+                if request.model:
+                    create["model"] = request.model
+                if request.project:
+                    create["project_uuid"] = request.project
+                r = await t.request("POST", conv_api, json=create)
                 self._raise_for_response(r)
                 state = {"conv": conv, "parent": p.ROOT_PARENT}
+            if request.reasoning == "extended":
+                # Verified: paprika_mode is a conversation setting (PUT -> 202), not a
+                # completion field (400 "Extra inputs are not permitted").
+                r = await t.request("PUT", f"{conv_api}/{state['conv']}",
+                                    json={"settings": {"paprika_mode": "extended"}})
+                self._raise_for_response(r)
+            files, attachments = await self._upload(t, org, request)
+            tools = [p.WEB_SEARCH_TOOL] if "web_search" in request.tools else None
             r = await t.request(
                 "POST", f"{conv_api}/{state['conv']}/completion",
-                json=p.completion_body(request.prompt, state["parent"], self.timezone),
+                json=p.completion_body(request.prompt, state["parent"], self.timezone,
+                                       model=request.model, tools=tools, files=files,
+                                       attachments=attachments),
                 headers={"Accept": "text/event-stream",
                          "Referer": f"{p.BASE}/chat/{state['conv']}"})
             self._raise_for_response(r)
@@ -149,11 +175,76 @@ class ClaudeWebAdapter:
             if r.status_code == 200:
                 state["parent"] = r.json().get("current_leaf_message_uuid") or state["parent"]
             rung = Rung.PAGE if isinstance(t, PageTransport) else Rung.HTTP
+            applied = self._applied(request, reply, files, attachments)
             return AskResult(provider=INFO.id, text=reply.text,
                              conversation_id=f"claude:{state['conv']}",
-                             url=f"{p.BASE}/chat/{state['conv']}", rung=rung), state
+                             url=f"{p.BASE}/chat/{state['conv']}", rung=rung,
+                             model=reply.model, applied=applied), state
 
         return await self._run(creds, step)
+
+    # ---- options -------------------------------------------------------------------
+
+    ACCEPTS = frozenset({"model", "reasoning", "tools", "project"})
+    SUPPORTED_TOOLS = frozenset({"web_search"})
+
+    def _check_options(self, request: AskRequest) -> None:
+        unsupported = [t for t in request.tools if t not in self.SUPPORTED_TOOLS]
+        if unsupported:
+            raise CapabilityUnsupported(
+                f"Claude.ai tools not supported by IAN yet: {', '.join(unsupported)}.",
+                hint="Supported: web_search. Claude Research is not wired (not verifiable "
+                     "on this account).", provider=INFO.id)
+        if request.reasoning not in (None, "off", "extended"):
+            raise CapabilityUnsupported(f"Unknown Claude.ai reasoning {request.reasoning!r}.",
+                                        hint="Use off or extended.", provider=INFO.id)
+        if request.assistant:
+            raise CapabilityUnsupported("Claude.ai styles are not wired yet.",
+                                        provider=INFO.id)
+
+    @staticmethod
+    def _applied(request: AskRequest, reply: p.SseReply, files: list[str],
+                 attachments: list[dict[str, Any]]) -> dict[str, object]:
+        """Only what the stream itself proves."""
+        applied: dict[str, object] = {}
+        if reply.model:
+            applied["model"] = reply.model
+        if "web_search" in request.tools:
+            applied["web_search"] = any(b.endswith(":web_search") for b in reply.blocks)
+        if request.reasoning == "extended":
+            applied["thinking_block_seen"] = "thinking" in reply.blocks
+        if files or attachments:
+            applied["files"] = len(files) + len(attachments)
+        return applied
+
+    TEXT_SUFFIXES = frozenset({".txt", ".md", ".csv", ".json", ".py", ".js", ".ts", ".html",
+                               ".css", ".xml", ".yaml", ".yml", ".tex", ".log", ".sql", ".java",
+                               ".c", ".cpp", ".cs", ".go", ".rs", ".rb", ".php", ".sh", ".toml"})
+
+    async def _upload(self, t: Transport, org: str, request: AskRequest
+                      ) -> tuple[list[str], list[dict[str, Any]]]:
+        """Text files travel inline as extracted content (what the web app does for pasted
+        text); binaries (images, PDFs) are uploaded and referenced by file uuid."""
+        files: list[str] = []
+        attachments: list[dict[str, Any]] = []
+        for a in request.files:
+            data = a.path.read_bytes()
+            if a.path.suffix.lower() in self.TEXT_SUFFIXES:
+                text = data.decode("utf-8", errors="replace")
+                attachments.append({"extracted_content": text, "file_name": a.path.name,
+                                    "file_type": a.path.suffix.lstrip(".") or "txt",
+                                    "file_size": len(data)})
+                continue
+            mime = a.mime or mimetypes.guess_type(a.path.name)[0] or "application/octet-stream"
+            r = await t.request("POST", f"{p.BASE}/api/{org}/upload",
+                                multipart={"file": (a.path.name, mime, data)})
+            self._raise_for_response(r)
+            body = r.json() or {}
+            uid = body.get("file_uuid") or body.get("uuid")
+            if not uid:
+                raise ProtocolDrift("Claude.ai upload returned no file id.", provider=INFO.id)
+            files.append(uid)
+        return files, attachments
 
     # ---- error mapping -------------------------------------------------------------
 

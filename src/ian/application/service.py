@@ -107,6 +107,13 @@ class IanService:
     async def ask(self, request: AskRequest) -> AskResult:
         adapter = self.registry.get(request.provider)
         info = adapter.info
+        accepted = getattr(adapter, "ACCEPTS", frozenset())
+        rejected = sorted(k for k in request.options() if k not in accepted)
+        if rejected:
+            raise CapabilityUnsupported(
+                f"{info.name} does not accept option(s) {', '.join(rejected)} in IAN yet.",
+                hint=f"Accepted by {info.name}: {', '.join(sorted(accepted)) or 'none'}. "
+                     "See ian_catalog for valid values.", provider=info.id)
         if request.files and not info.supports(Capability.FILES):
             raise CapabilityUnsupported(
                 f"{info.name} does not support file attachments in IAN yet.",

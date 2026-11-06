@@ -141,15 +141,27 @@ def ask(
     provider: str,
     prompt: str,
     conversation: Annotated[str | None, typer.Option("--conversation", "-c")] = None,
+    model: Annotated[str | None, typer.Option("--model", "-m")] = None,
+    reasoning: Annotated[str | None, typer.Option("--reasoning", "-r")] = None,
+    tool: Annotated[list[str] | None, typer.Option("--tool", "-t")] = None,
+    assistant: Annotated[str | None, typer.Option("--assistant", "-a")] = None,
+    project: Annotated[str | None, typer.Option("--project")] = None,
+    file: Annotated[list[Path] | None, typer.Option("--file", "-f")] = None,
     account: str = "default",
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
-    """Send a prompt. Use -c <conversation_id> to continue a thread."""
-    r = _run(_svc().ask(AskRequest(provider, prompt, account=account,
-                                   conversation_id=conversation)))
+    """Send a prompt. Use -c <conversation_id> to continue a thread; see `ian catalog`
+    for valid --model/--reasoning/--tool/--assistant/--project values."""
+    from ian.domain.models import Attachment
+
+    r = _run(_svc().ask(AskRequest(
+        provider, prompt, account=account, conversation_id=conversation, model=model,
+        reasoning=reasoning, tools=tuple(tool or ()), assistant=assistant, project=project,
+        files=tuple(Attachment(f) for f in file or ()))))
     if as_json:
         typer.echo(json.dumps({"text": r.text, "conversation_id": r.conversation_id,
                                "url": r.url, "rung": r.rung.value, "elapsed_s": r.elapsed_s,
+                               "model": r.model, "applied": r.applied,
                                "artifacts": [{"kind": a.kind, "path": str(a.path) if a.path
                                               else None, "url": a.url}
                                              for a in r.artifacts]},

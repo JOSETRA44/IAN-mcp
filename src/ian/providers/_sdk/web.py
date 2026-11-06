@@ -15,6 +15,7 @@ import asyncio
 import re
 from typing import Any, Literal, Self
 
+from curl_cffi import CurlMime
 from curl_cffi.requests import AsyncSession
 from curl_cffi.requests.exceptions import RequestException
 
@@ -52,8 +53,15 @@ class WebSession:
         await self.http.close()
 
     async def request(self, method: HttpMethod, url: str, **kw: Any) -> Any:
+        """`multipart={"field": (filename, mime, bytes)}` uploads files (same as PageTransport)."""
+        parts = kw.pop("multipart", None)
         for attempt in (1, 2):
             try:
+                if parts:
+                    mime = CurlMime()
+                    for name, (filename, ctype, data) in parts.items():
+                        mime.addpart(name=name, filename=filename, content_type=ctype, data=data)
+                    kw["multipart"] = mime
                 return await self.http.request(method, url, **kw)
             except RequestException as exc:
                 if attempt == 2:

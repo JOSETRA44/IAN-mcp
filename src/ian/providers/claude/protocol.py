@@ -15,7 +15,7 @@ against live responses before being marked verified:
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from ian.domain.models import ModelOption
@@ -30,6 +30,8 @@ class SseReply:
     error_type: str | None = None
     error_message: str = ""
     stop_reason: str | None = None
+    model: str | None = None  # from message_start (rendering_mode="messages")
+    blocks: list[str] = field(default_factory=list)  # e.g. thinking, tool_use:web_search
 
 
 def pick_org(orgs: Any) -> str | None:
@@ -40,9 +42,24 @@ def pick_org(orgs: Any) -> str | None:
     return best.get("uuid") if best else None
 
 
-def completion_body(prompt: str, parent: str, timezone: str) -> dict[str, Any]:
-    return {"prompt": prompt, "parent_message_uuid": parent, "timezone": timezone,
-            "attachments": [], "files": [], "rendering_mode": "raw"}
+WEB_SEARCH_TOOL = {"type": "web_search_v0", "name": "web_search"}
+
+
+def completion_body(prompt: str, parent: str, timezone: str, *, model: str | None = None,
+                    tools: list[dict[str, Any]] | None = None,
+                    files: list[str] | None = None,
+                    attachments: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Verified 2026-11-05: `model` and `tools` are accepted here; `paprika_mode` is NOT
+    (400 "Extra inputs are not permitted") — it lives in the conversation settings.
+    rendering_mode "messages" reports the model used and every content block."""
+    body: dict[str, Any] = {"prompt": prompt, "parent_message_uuid": parent,
+                            "timezone": timezone, "attachments": attachments or [],
+                            "files": files or [], "rendering_mode": "messages"}
+    if model:
+        body["model"] = model
+    if tools:
+        body["tools"] = tools
+    return body
 
 
 def parse_sse(raw: str) -> SseReply:
@@ -65,6 +82,11 @@ def parse_sse(raw: str) -> SseReply:
             delta = ev.get("delta") or {}
             if delta.get("type") == "text_delta":
                 parts.append(delta.get("text") or "")
+        elif kind == "message_start":
+            out.model = (ev.get("message") or {}).get("model") or out.model
+        elif kind == "content_block_start":
+            cb = ev.get("content_block") or {}
+            out.blocks.append(cb.get("type", "?") + (f":{cb['name']}" if cb.get("name") else ""))
         elif kind == "message_delta":
             out.stop_reason = (ev.get("delta") or {}).get("stop_reason") or out.stop_reason
         elif kind == "error":

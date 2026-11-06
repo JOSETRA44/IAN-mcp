@@ -59,4 +59,4 @@ def test_auth_and_other_errors():
 
 def test_completion_body_shape():
     b = p.completion_body("hi", p.ROOT_PARENT, "America/Lima")
-    assert b["parent_message_uuid"] == p.ROOT_PARENT and b["rendering_mode"] == "raw"
+    assert b["parent_message_uuid"] == p.ROOT_PARENT and b["rendering_mode"] == "messages"

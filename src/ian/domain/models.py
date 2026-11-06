@@ -123,8 +123,18 @@ class AskRequest:
     account: str = "default"
     conversation_id: str | None = None  # None = new conversation
     files: tuple[Attachment, ...] = ()
-    model: str | None = None
+    model: str | None = None  # an id from the provider's live catalog
+    reasoning: str | None = None  # a value the catalog lists for that model
+    tools: tuple[str, ...] = ()  # e.g. "web_search", "deep_research", "image_generation"
+    assistant: str | None = None  # GPT / Gem / style id from the catalog
+    project: str | None = None  # project id from the catalog
     mode: str = "chat"
+
+    def options(self) -> dict[str, object]:
+        """Only the options the caller actually set (for validation and reporting)."""
+        return {k: v for k, v in (("model", self.model), ("reasoning", self.reasoning),
+                                  ("tools", self.tools), ("assistant", self.assistant),
+                                  ("project", self.project)) if v}
 
 
 @dataclass(slots=True)
@@ -137,6 +147,9 @@ class AskResult:
     artifacts: list[Artifact] = field(default_factory=list)
     rung: Rung = Rung.HTTP
     elapsed_s: float = 0.0
+    # What the service itself reports it used (model slug, search ran, ...): evidence that
+    # requested options were honoured, never an echo of the request.
+    applied: dict[str, object] = field(default_factory=dict)
 
 
 @dataclass(slots=True)

@@ -54,7 +54,12 @@ class PageResponse:
 
 
 _FETCH_JS = """(async (a) => {
-  const r = await fetch(a.url, {method: a.method, headers: a.headers, body: a.body,
+  let body = a.body;
+  if (a.multipart) { body = new FormData();
+    for (const [name, f] of Object.entries(a.multipart)) {
+      const bin = Uint8Array.from(atob(f.b64), c => c.charCodeAt(0));
+      body.append(name, new Blob([bin], {type: f.mime}), f.filename); } }
+  const r = await fetch(a.url, {method: a.method, headers: a.headers, body,
                                 credentials: 'include'});
   const ct = r.headers.get('content-type') || '';
   const headers = {}; r.headers.forEach((v, k) => { headers[k] = v; });
@@ -74,7 +79,9 @@ class PageTransport:
 
     async def request(self, method: Any, url: str, *, json: Any = None, data: Any = None,
                       params: dict[str, Any] | None = None,
-                      headers: dict[str, str] | None = None, **_: Any) -> PageResponse:
+                      headers: dict[str, str] | None = None,
+                      multipart: dict[str, tuple[str, str, bytes]] | None = None,
+                      **_: Any) -> PageResponse:
         if params:
             sep = "&" if "?" in url else "?"
             url = url + sep + urllib.parse.urlencode(params)
@@ -88,7 +95,10 @@ class PageTransport:
             hdrs.setdefault("Content-Type", "application/x-www-form-urlencoded;charset=utf-8")
         elif data is not None:
             body = data
-        arg = _json_dumps({"url": url, "method": method, "headers": hdrs, "body": body})
+        mp = {k: {"filename": fn, "mime": mt, "b64": base64.b64encode(data).decode()}
+              for k, (fn, mt, data) in (multipart or {}).items()} or None
+        arg = _json_dumps({"url": url, "method": method, "headers": hdrs, "body": body,
+                           "multipart": mp})
         r = await self.page.eval(f"{_FETCH_JS}({arg})", await_promise=True)
         raw = (r.get("text") or "").encode() if r.get("b64") is None else \
             base64.b64decode(r["b64"])
