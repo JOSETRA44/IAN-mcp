@@ -34,17 +34,29 @@ TASKS = ROOT / "evals" / "agent_tasks.json"
 sys.path.insert(0, str(ROOT / "src"))
 
 
-def mcp_config(path: Path, with_ian: bool) -> Path:
-    servers = {"ian": {"command": sys.executable, "args": ["-m", "ian", "mcp"]}} if with_ian else {}
+# Both conditions get the same restrictions: no shell, and IAN's state folder is unreadable,
+# so the baseline is "an agent without IAN" rather than "an agent reading IAN's database"
+# (the first pilot's baseline grepped ~/.ian/ian.sqlite3 directly).
+ISOLATION = ["--disallowedTools", "Bash", "PowerShell", "Read(~/.ian/**)", "Edit(~/.ian/**)"]
+
+
+def mcp_config(path: Path, with_ian: bool, cache: bool = False) -> Path:
+    # Answer cache off by default: repeats of the same prompt must not be served from cache,
+    # or later repeats would measure the cache instead of the agent.
+    env = {} if cache else {"IAN_CACHE_TTL_S": "0"}
+    ian = {"command": sys.executable, "args": ["-m", "ian", "mcp"], "env": env}
+    servers = {"ian": ian} if with_ian else {}
     path.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
     return path
 
 
 def run_agent(prompt: str, config: Path, model: str | None, max_turns: int,
-              timeout: int, workdir: Path) -> dict:
+              timeout: int, workdir: Path, isolate: bool = True) -> dict:
     cmd = ["claude", "-p", prompt, "--output-format", "stream-json", "--verbose",
            "--strict-mcp-config", "--mcp-config", str(config), "--no-session-persistence",
            "--max-turns", str(max_turns), "--permission-mode", "bypassPermissions"]
+    if isolate:
+        cmd += ISOLATION
     if model:
         cmd += ["--model", model]
     t0 = time.time()
@@ -182,6 +194,9 @@ def main() -> None:
     ap.add_argument("--max-turns", type=int, default=12)
     ap.add_argument("--timeout", type=int, default=900)
     ap.add_argument("--no-judge", action="store_true")
+    ap.add_argument("--no-isolate", action="store_true",
+                    help="Let agents use the shell and read ~/.ian (not a clean baseline).")
+    ap.add_argument("--cache", action="store_true", help="Keep IAN's answer cache on.")
     args = ap.parse_args()
     spec = json.loads(TASKS.read_text(encoding="utf-8"))["tasks"]
     tasks = {t["id"]: t for t in spec}
@@ -191,7 +206,7 @@ def main() -> None:
     out = ROOT / "evals" / "results" / time.strftime("%Y%m%d-%H%M%S")
     out.mkdir(parents=True)
     empty = mcp_config(out / "mcp-none.json", False)
-    with_ian = mcp_config(out / "mcp-ian.json", True)
+    with_ian = mcp_config(out / "mcp-ian.json", True, cache=args.cache)
     # Agents run from an empty folder: run inside this repo, the baseline found IAN's
     # database by reading the code (pilot 2026-11-06), which is not "an agent without IAN".
     work = out / "work"
@@ -205,7 +220,8 @@ def main() -> None:
                 print(f"[{rep + 1}/{args.repeat}] {tid} · {cond} …", flush=True)
                 t0 = time.time()
                 r = run_agent(tasks[tid]["prompt"], with_ian if cond == "ian" else empty,
-                              args.model, args.max_turns, args.timeout, work)
+                              args.model, args.max_turns, args.timeout, work,
+                              isolate=not args.no_isolate)
                 r |= {"task": tid, "condition": cond, "repeat": rep, "started": t0}
                 if cond == "ian":
                     r["ian"] = ian_turns_between(t0, time.time())
