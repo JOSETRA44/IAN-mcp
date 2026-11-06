@@ -18,8 +18,12 @@ import contextlib
 import json
 import os
 import shutil
+import socket
 import subprocess
+import threading
 import time
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -55,8 +59,15 @@ def profile_dir(provider: str, account: str) -> Path:
 
 
 class _Browser:
-    def __init__(self, proc: subprocess.Popen[bytes], ws_url: str):
-        self.proc, self.ws_url, self._id = proc, ws_url, 0
+    def __init__(self, proc: subprocess.Popen[bytes], ws_url: str, http_base: str):
+        self.proc, self.ws_url, self.http_base, self._id = proc, ws_url, http_base, 0
+
+    def page_urls(self) -> list[str]:
+        """Open tab URLs via the HTTP endpoint (no page attach)."""
+        try:
+            return [t["url"] for t in _http_json(self.http_base + "/json") if t["type"] == "page"]
+        except OSError:
+            return []
 
     async def call(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         async with websockets.connect(self.ws_url, max_size=64 * 2**20) as ws:
@@ -81,24 +92,54 @@ class _Browser:
             self.proc.kill()
 
 
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _drain(stream: Any) -> None:
+    # Chrome logs to stdout/stderr; an unread PIPE would eventually block it.
+    for _ in iter(lambda: stream.read(4096), b""):
+        pass
+
+
+def _http_json(url: str, method: str = "GET", timeout: float = 5) -> Any:
+    req = urllib.request.Request(url, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as r:  # loopback only
+        return json.loads(r.read() or b"null")
+
+
 async def _launch(url: str, profile: Path, *, headless: bool) -> _Browser:
-    port_file = profile / "DevToolsActivePort"
-    port_file.unlink(missing_ok=True)
-    args = [find_chrome(), f"--user-data-dir={profile}", "--remote-debugging-port=0",
-            "--no-first-run", "--no-default-browser-check", "--disable-extensions",
+    """Launch exactly like the configuration Google accepted in the human-typed A/B test
+    (tools/login_ab.py, 2026-11-05): fixed port + --remote-allow-origins, NO start URL on
+    the command line, the page opened afterwards with PUT /json/new, PIPE'd stdio in a new
+    process group. Every variant with an ephemeral port and a command-line URL was
+    rejected at Google's identifier step ("this browser may not be secure")."""
+    port = _free_port()
+    args = [find_chrome(), f"--remote-debugging-port={port}", "--no-first-run",
+            "--no-default-browser-check", "--disable-extensions", f"--user-data-dir={profile}",
+            f"--remote-allow-origins=http://127.0.0.1:{port}",
             *os.environ.get("IAN_CHROME_EXTRA_FLAGS", "").split()]
     if headless:
         args.append("--headless=new")
-    proc = subprocess.Popen([*args, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+    for stream in (proc.stdout, proc.stderr):
+        threading.Thread(target=_drain, args=(stream,), daemon=True).start()
+    base = f"http://127.0.0.1:{port}"
     deadline = time.monotonic() + 30
-    while not port_file.exists():  # Chrome writes "<port>\n<browser ws path>" when ready
+    version = None
+    while version is None:
         if proc.poll() is not None or time.monotonic() > deadline:
             raise NeedsUser("Chrome did not start (is that profile already open?).",
                             hint="Close any IAN login window for this account and retry.")
-        await asyncio.sleep(0.2)
-    await asyncio.sleep(0.2)
-    port, path = port_file.read_text().split()[:2]
-    return _Browser(proc, f"ws://127.0.0.1:{port}{path}")
+        try:
+            version = _http_json(base + "/json/version", timeout=1)
+        except OSError:
+            await asyncio.sleep(0.3)
+    _http_json(f"{base}/json/new?{urllib.parse.quote(url, safe='')}", method="PUT", timeout=15)
+    return _Browser(proc, version["webSocketDebuggerUrl"], base)
 
 
 def _signed_in(info: ProviderInfo, cookies: list[dict[str, Any]]) -> bool:
@@ -116,16 +157,20 @@ def _to_creds(info: ProviderInfo, account: str, cookies: list[dict[str, Any]],
 
 async def interactive_login(info: ProviderInfo, account: str, timeout_s: int = 600,
                             on_wait: Any = None) -> Credentials:
-    """Open the dedicated profile visibly; return once the user has signed in."""
-    browser = await _launch(info.login_url, profile_dir(info.id, account), headless=False)
+    """Open the dedicated profile visibly at the PRODUCT page (it redirects to its own
+    sign-in); return once the user is signed in and back on the product."""
+    browser = await _launch(info.home_url, profile_dir(info.id, account), headless=False)
+    product_host = urllib.parse.urlsplit(info.home_url).hostname
     try:
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
             if browser.proc.poll() is not None:
                 raise NeedsUser("The login window was closed before signing in.",
                                 hint=f"Run `ian login {info.id}` again.", provider=info.id)
-            cookies = await browser.cookies()
-            if _signed_in(info, cookies):
+            back_on_product = any(urllib.parse.urlsplit(u).hostname == product_host
+                                  for u in browser.page_urls())
+            cookies = await browser.cookies() if back_on_product else []
+            if back_on_product and _signed_in(info, cookies):
                 await asyncio.sleep(4)  # let post-login redirects settle the final jar
                 return _to_creds(info, account, await browser.cookies(), "cdp-chrome")
             if on_wait:

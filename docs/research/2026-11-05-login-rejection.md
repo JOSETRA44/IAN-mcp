@@ -1,7 +1,7 @@
 # Why `ian login gemini` is rejected ("este navegador o aplicación puede no ser seguro")
 
 Investigation 2026-11-05 · Chrome 156.0.8078.81 · Windows 11 · nlm 0.13.0 → 0.16.0.
-**Status: root cause NOT yet demonstrated.** A first conclusion ("Google rejects any sign-in
+**Status: fixed by adopting nlm's launch configuration as a whole (A/B-proven); the single responsible factor is not isolated.** A first conclusion ("Google rejects any sign-in
 in a CDP-controlled Chrome") was an overgeneralisation and is retracted below.
 
 ## Demonstrated
@@ -30,8 +30,16 @@ in a CDP-controlled Chrome") was an overgeneralisation and is retracted below.
 | H4 flags | `--remote-debugging-port=0` | fixed port + `--remote-allow-origins` |
 | H5 process | stdout/stderr → DEVNULL | PIPE + `CREATE_NEW_PROCESS_GROUP` |
 
-## Comparable test (pending, human-typed)
-`tools/login_ab.py` launches throwaway profiles: `ian` (exact IAN), `nlm` (exact nlm
-sequence, Gemini URL), `ian-product` (H1/H2), `ian-nopoll` (H3), `plain` (no debug flag,
-control). A human types a non-existent address; the verdict is read from each profile's
-History. Results will be recorded here.
+## Comparable test — human-typed A/B (`tools/login_ab.py`, 2026-11-05)
+| Variant | Entry | Start URL | Port | CDP client | Result |
+|---|---|---|---|---|---|
+| ian | bare ServiceLogin | command line | 0 | browser poll | **rejected** |
+| ian-product | product | command line | 0 | browser poll | **rejected** → H1 not sufficient |
+| ian-nopoll | bare ServiceLogin | command line | 0 | none | **rejected** → H3 not the cause |
+| nlm | product | `PUT /json/new` | fixed + allow-origins | page poll | **accepted** (full sign-in to SetSID) |
+| plain | bare ServiceLogin | command line | no debugging | none | **accepted** |
+Remaining candidates (H2, H4, H5) were not bisected: an automated CDP-typed oracle confirmed
+the split (nlm-style not rejected, ian-style rejected) but reaching the next step triggered a
+2-step-verification prompt on the user's real account, so bisection was stopped.
+**Fix:** `cdp._launch` now reproduces the nlm configuration in full; `interactive_login` opens the
+product page and finishes only when back on the product host with the auth cookies.
