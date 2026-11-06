@@ -76,12 +76,12 @@ def turn_after(conv: dict[str, Any], prompt: str, known_user_ids: set[str]) -> T
     """The turn for our prompt: the newest *new* user message whose text matches it, and
     everything the assistant produced after it on the current branch."""
     chain = path_to_leaf(conv)
-    want = " ".join(prompt.split())[:60]
+    want = normalize_prompt(prompt)[:60]
     start = None
     for i in range(len(chain) - 1, -1, -1):
         m = chain[i]
         if _role(m) == "user" and m.get("id") not in known_user_ids and \
-                " ".join(text_of(m).split()).startswith(want):
+                normalize_prompt(text_of(m)).startswith(want):
             start = i
             break
     if start is None:
@@ -169,3 +169,12 @@ def looks_like_conversation_id(value: str) -> bool:
 def clean_text(text: str) -> str:
     """Drop inline citation markers (`<Cite ref=…/>`, private-use delimited refs)."""
     return _CITE.sub("", text).strip()
+
+
+_TOOL_MENTION = re.compile(r"\[\$[^\]]*\]\(app://[^)]*\)\s*")
+
+
+def normalize_prompt(text: str) -> str:
+    """User text as typed: tool chips are stored as `[$name](app://connector…)` prefixes
+    (observed for deep research 2026-11-05) and whitespace is collapsed."""
+    return " ".join(_TOOL_MENTION.sub("", text).split())

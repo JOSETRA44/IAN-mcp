@@ -153,6 +153,7 @@ class GeminiAdapter:
         async with GoogleWebSession(creds, INFO.name, LOGIN_HINT) as s:
             extra_headers: dict[str, str] = {}
             labels: list[str] = []
+            model_number: int | None = None
             if request.model:
                 status = await self._rpc(s, p.RPC_USER_STATUS)
                 _, models = p.parse_user_status(status)
@@ -165,13 +166,15 @@ class GeminiAdapter:
                 labels = [m.label for m in models]
                 capacity, field = p.account_capacity(status)
                 extra_headers = p.model_headers(chosen.id, chosen.number, capacity, field)
+                model_number = chosen.number
             tokens = await s.page_tokens(APP_URL)
             params = {"hl": self.language, "_reqid": str(random.randint(100000, 999999)),
                       "rt": "c", "bl": tokens.get("bl", ""), "f.sid": tokens.get("sid", "")}
             r = await s.request(
                 "POST", BASE + p.GENERATE_PATH, params=params,
                 data=p.build_generate_form(request.prompt, tokens["at"], previous,
-                                           self.language, await self._upload(s, request)),
+                                           self.language, await self._upload(s, request),
+                                           model_number),
                 headers={"Origin": BASE, "Referer": BASE + "/", "X-Same-Domain": "1",
                          "Content-Type": "application/x-www-form-urlencoded;charset=utf-8",
                          **extra_headers})

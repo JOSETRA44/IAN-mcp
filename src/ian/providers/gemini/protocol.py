@@ -17,6 +17,7 @@ A fatal service error is a part whose part[5][2][0][1][0] is a numeric code.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -31,6 +32,7 @@ ERR_IP_BLOCKED = 1060
 # still carried cached `at`/`bl` tokens. Treated as a session failure, not a generic error.
 ERR_SESSION_REJECTED = 1096
 
+_GEMINI_CITE = re.compile(r"\s*\[cite(?::\s*[\d,\s]+)?\]")
 GENERATE_PATH = "/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate"
 
 
@@ -67,13 +69,17 @@ class ParsedReply:
 
 
 def build_generate_form(prompt: str, at_token: str, thread: ThreadState | None,
-                        language: str = "en", file_refs: list[Any] | None = None
-                        ) -> dict[str, str]:
+                        language: str = "en", file_refs: list[Any] | None = None,
+                        model_number: int | None = None) -> dict[str, str]:
     """Form body for StreamGenerate. Minimal on purpose: the fewer slots we set, the
     fewer can drift (the old repo's hand-built 69-slot payload broke silently at 81)."""
     message = [prompt, 0, None, file_refs or None, None, None, 0]
     inner: list[Any] = [message, [language], thread.metadata() if thread and thread.cid
                         else None]
+    if model_number is not None:
+        # The web client also carries the model number in inner[79]; without it the
+        # default-number model (3.8 Flash, number 1) hung while others answered (2026-11-05).
+        inner += [None] * (79 - len(inner)) + [model_number]
     return {"f.req": json.dumps([None, json.dumps(inner)]), "at": at_token}
 
 
@@ -135,6 +141,7 @@ def parse_reply(raw: str, previous: ThreadState | None = None) -> ParsedReply:
                     out.text = text
                 out.image_urls = _image_urls(cand) or out.image_urls
     out.thread = ThreadState(cid or "", rid or "", rcid or "", context or "")
+    out.text = _GEMINI_CITE.sub("", out.text)
     return out
 
 
