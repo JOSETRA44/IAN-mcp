@@ -50,3 +50,14 @@ results are verified from the conversation JSON instead.
    session object directly can rotate cookies and discard the new value.
 3. **ChatGPT concurrent use**: the user's own chats appear in the same list while IAN runs;
    registration matches the prompt text, never "the latest conversation".
+
+## Step 1 done — dual transport (2026-11-05)
+`_sdk/transport.py`: adapters are written once against `request()`; `with_page_fallback`
+runs them over HTTP and, on a browser challenge, from inside the real page (in-page
+`fetch`, browser-owned headers untouched), with a 30-min HTTP cool-down and one page reload
+on an intermittent in-browser check. `WebSession` never sends bot-protection clearance
+cookies (`cf_clearance`, `__cf_bm`, `_cfuvid`, `__cflb`).
+Measured with no clearance cookies: Gemini chat over HTTP (10.6 s); ChatGPT reads over HTTP;
+Claude.ai HTTP challenged → page: chat "C-OK" 3.75 s, continuation "ROBLE" 3.84 s.
+In-browser check on claude.ai was intermittent: once stuck on "Un momento…" for 30 s, next
+open passed in 2 s.

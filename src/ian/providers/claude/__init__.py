@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import os
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, TypeVar
 
 from ian.domain.errors import Challenge, NeedsUser, ProtocolDrift, QuotaExhausted, UpstreamError
 from ian.domain.models import (
@@ -24,9 +25,11 @@ from ian.domain.models import (
     ProviderInfo,
     Rung,
 )
+from ian.providers._sdk.transport import PageTransport, Transport, with_page_fallback
 from ian.providers._sdk.web import WebSession
 from ian.providers.claude import protocol as p
 
+T = TypeVar("T")
 _V, _U = CapabilityStatus.VERIFIED, CapabilityStatus.UNSUPPORTED
 
 INFO = ProviderInfo(
@@ -37,8 +40,8 @@ INFO = ProviderInfo(
     auth_cookies=("sessionKey",),
     login_mode="plain",
     capabilities=(
-        CapabilitySpec(Capability.CHAT, _V, (Rung.HTTP,), "2026-11-05"),
-        CapabilitySpec(Capability.CONVERSATION, _V, (Rung.HTTP,), "2026-11-05"),
+        CapabilitySpec(Capability.CHAT, _V, (Rung.HTTP, Rung.PAGE), "2026-11-05"),
+        CapabilitySpec(Capability.CONVERSATION, _V, (Rung.HTTP, Rung.PAGE), "2026-11-05"),
         CapabilitySpec(Capability.FILES, _U, notes="upload endpoint: planned"),
         CapabilitySpec(Capability.MODEL_SELECTION, _U, notes="account default model"),
     ),
@@ -57,36 +60,47 @@ class ClaudeWebAdapter:
     def _session(self, creds: Credentials) -> WebSession:
         return WebSession(creds, INFO.name, ("claude.ai",), read_timeout=300, headers=HEADERS)
 
-    async def _org(self, s: WebSession, *, force: bool = False) -> str:
-        if not force and s.creds.tokens.get("org"):
-            return s.creds.tokens["org"]
-        r = await s.request("GET", f"{p.BASE}/api/organizations")
+    async def _org(self, t: Transport, *, force: bool = False) -> str:
+        if not force and t.creds.tokens.get("org"):
+            return t.creds.tokens["org"]
+        r = await t.request("GET", f"{p.BASE}/api/organizations")
         self._raise_for_response(r)
         org = p.pick_org(r.json())
         if not org:
             raise ProtocolDrift("No Claude.ai organization with chat capability found.",
                                 provider=INFO.id, hint="Check the account at claude.ai.")
-        s.creds.tokens["org"] = org
+        t.creds.tokens["org"] = org
         return org
 
+    async def _run(self, creds: Credentials, step: Callable[[Transport], Awaitable[T]]) -> T:
+        """HTTP first; from inside the real claude.ai page if Cloudflare challenges."""
+        return await with_page_fallback(INFO, creds, self._session, step, host="claude.ai")
+
     async def check_session(self, creds: Credentials) -> str:
-        async with self._session(creds) as s:
-            await self._org(s, force=True)
-        return "authenticated over HTTP (organization resolved)"
+        used: list[str] = []
+
+        async def step(t: Transport) -> None:
+            await self._org(t, force=True)
+            used.append("page" if isinstance(t, PageTransport) else "HTTP")
+
+        await self._run(creds, step)
+        return f"authenticated over {used[-1]} (organization resolved)"
 
     async def ask(self, request: AskRequest, creds: Credentials,
                   conversation: Conversation | None) -> tuple[AskResult, dict[str, Any]]:
-        state = dict(conversation.state) if conversation else {}
-        async with self._session(creds) as s:
-            org = await self._org(s)
+        initial = dict(conversation.state) if conversation else {}
+
+        async def step(t: Transport) -> tuple[AskResult, dict[str, Any]]:
+            state = dict(initial)
+            org = await self._org(t)
             conv_api = f"{p.BASE}/api/organizations/{org}/chat_conversations"
             if not state.get("conv"):
                 conv = str(uuid.uuid4())
-                r = await s.request("POST", conv_api, json={
+                r = await t.request("POST", conv_api, json={
                     "uuid": conv, "name": f"IAN {datetime.now(UTC):%Y-%m-%d %H:%M}"})
                 self._raise_for_response(r)
                 state = {"conv": conv, "parent": p.ROOT_PARENT}
-            r = await s.request(
+            r = await t.request(
                 "POST", f"{conv_api}/{state['conv']}/completion",
                 json=p.completion_body(request.prompt, state["parent"], self.timezone),
                 headers={"Accept": "text/event-stream",
@@ -99,14 +113,16 @@ class ClaudeWebAdapter:
                 raise ProtocolDrift("Claude.ai answered but no completion text was found.",
                                     provider=INFO.id, hint="The web protocol may have changed.")
             # The next turn must hang off the message just produced.
-            r = await s.request("GET", f"{conv_api}/{state['conv']}",
+            r = await t.request("GET", f"{conv_api}/{state['conv']}",
                                 params={"tree": "True", "rendering_mode": "messages"})
             if r.status_code == 200:
                 state["parent"] = r.json().get("current_leaf_message_uuid") or state["parent"]
-        result = AskResult(provider=INFO.id, text=reply.text,
-                           conversation_id=f"claude:{state['conv']}",
-                           url=f"{p.BASE}/chat/{state['conv']}")
-        return result, state
+            rung = Rung.PAGE if isinstance(t, PageTransport) else Rung.HTTP
+            return AskResult(provider=INFO.id, text=reply.text,
+                             conversation_id=f"claude:{state['conv']}",
+                             url=f"{p.BASE}/chat/{state['conv']}", rung=rung), state
+
+        return await self._run(creds, step)
 
     # ---- error mapping -------------------------------------------------------------
 

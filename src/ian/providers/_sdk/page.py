@@ -46,9 +46,13 @@ class Page:
                     raise UpstreamError(f"browser command {method} failed: {msg['error']}")
                 return msg.get("result", {})
 
-    async def eval(self, expression: str) -> Any:
+    async def eval(self, expression: str, *, await_promise: bool = False) -> Any:
         r = await self.cdp("Runtime.evaluate", {"expression": expression,
-                                                "returnByValue": True})
+                                                "returnByValue": True,
+                                                "awaitPromise": await_promise})
+        if r.get("exceptionDetails"):
+            detail = r["exceptionDetails"].get("exception", {}).get("description", "")
+            raise UpstreamError(f"in-page script failed: {detail[:200]}")
         return r.get("result", {}).get("value")
 
     async def wait_for(self, expression: str, timeout: float, what: str) -> Any:

@@ -23,6 +23,11 @@ from ian.domain.models import Credentials
 
 HttpMethod = Literal["GET", "POST", "PUT", "DELETE"]
 
+# Bot-protection clearance cookies are issued to a browser that passed a check. Replaying
+# them from a non-browser client is how challenge bypasses work, so IAN never sends them:
+# the site's protection decides on its own, and IAN falls back to the real page.
+PROTECTION_COOKIES = frozenset({"cf_clearance", "__cf_bm", "_cfuvid", "__cflb"})
+
 
 class WebSession:
     def __init__(self, creds: Credentials, provider_name: str, domains: tuple[str, ...],
@@ -33,6 +38,8 @@ class WebSession:
                                  headers=headers or {})
         pattern = re.compile("|".join(rf"(^|\.){re.escape(d)}$" for d in domains))
         for c in creds.cookies:
+            if c["name"] in PROTECTION_COOKIES:
+                continue
             if pattern.search((c.get("domain") or "").lstrip(".")):
                 self.http.cookies.set(c["name"], c["value"], domain=c.get("domain", ""),
                                       path=c.get("path") or "/")
