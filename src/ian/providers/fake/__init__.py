@@ -25,12 +25,15 @@ INFO = ProviderInfo(
     capabilities=(
         CapabilitySpec(Capability.CHAT, CapabilityStatus.VERIFIED),
         CapabilitySpec(Capability.CONVERSATION, CapabilityStatus.VERIFIED),
+        CapabilitySpec(Capability.FILES, CapabilityStatus.VERIFIED),
     ),
 )
 
 
 class FakeAdapter:
     info = INFO
+    # Accepts every option so tests can exercise the service's generic paths.
+    ACCEPTS = frozenset({"model", "reasoning", "tools", "assistant", "project"})
 
     def __init__(self, fail_first: int = 0):
         self.fail_first = fail_first  # simulate N stale-session failures

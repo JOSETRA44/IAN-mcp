@@ -130,6 +130,7 @@ class AskRequest:
     project: str | None = None  # project id from the catalog
     mode: str = "chat"
     trace: Trace | None = None  # who/why this turn exists (audit; never sent to providers)
+    fresh: bool = False  # bypass IAN's answer cache
 
     def options(self) -> dict[str, object]:
         """Only the options the caller actually set (for validation and reporting)."""
@@ -151,6 +152,7 @@ class AskResult:
     # What the service itself reports it used (model slug, search ran, ...): evidence that
     # requested options were honoured, never an echo of the request.
     applied: dict[str, object] = field(default_factory=dict)
+    cached_at: float | None = None  # set when served from IAN's answer cache
 
 
 @dataclass(slots=True)
@@ -262,6 +264,15 @@ class TurnRecord:
     run_id: str | None = None
     error_code: str | None = None
     finished_at: float | None = None
+    # Measured outcome (filled when the turn finishes; never guessed):
+    model: str | None = None  # what the service reported it used
+    rung: str | None = None  # http | page | mint
+    tools_used: str | None = None  # comma-separated, from AskResult.applied
+    cached: bool = False  # served from IAN's answer cache (no request sent)
+
+    @property
+    def elapsed_s(self) -> float | None:
+        return None if self.finished_at is None else round(self.finished_at - self.started_at, 2)
 
 
 @dataclass(slots=True)

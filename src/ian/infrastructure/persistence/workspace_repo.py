@@ -37,14 +37,21 @@ CREATE INDEX IF NOT EXISTS ix_turns_conv ON turns(conversation_id, started_at);
 """
 _TURN_COLUMNS = ("id", "provider", "origin", "purpose", "prompt_digest", "prompt_head",
                  "status", "started_at", "conversation_id", "task_id", "assignment_id",
-                 "run_id", "error_code", "finished_at")
+                 "run_id", "error_code", "finished_at", "model", "rung", "tools_used", "cached")
+# Columns added after the first release: (name, sql type) — migrated in place.
+_TURN_ADDED = (("model", "TEXT"), ("rung", "TEXT"), ("tools_used", "TEXT"),
+               ("cached", "INTEGER NOT NULL DEFAULT 0"))
 
 
 class SqliteWorkspaceRepo:
     def __init__(self, db: Path):
         self.db = db
-        with closing(self._c()) as c:
+        with closing(self._c()) as c, c:
             c.executescript(_SCHEMA)
+            have = {r[1] for r in c.execute("PRAGMA table_info(turns)")}
+            for name, sqltype in _TURN_ADDED:
+                if name not in have:
+                    c.execute(f"ALTER TABLE turns ADD COLUMN {name} {sqltype}")
 
     def _c(self) -> sqlite3.Connection:
         return sqlite3.connect(self.db, timeout=10)
@@ -115,18 +122,32 @@ class SqliteWorkspaceRepo:
     def start(self, record: TurnRecord) -> None:
         values = asdict(record)
         with closing(self._c()) as c, c:
-            c.execute(f"INSERT OR REPLACE INTO turns VALUES ({','.join('?' * 14)})",
-                      tuple(values[k] for k in _TURN_COLUMNS))
+            c.execute(f"INSERT OR REPLACE INTO turns ({','.join(_TURN_COLUMNS)}) VALUES "
+                      f"({','.join('?' * len(_TURN_COLUMNS))})",
+                      tuple(int(values[k]) if k == "cached" else values[k]
+                            for k in _TURN_COLUMNS))
 
     def finish(self, record: TurnRecord) -> None:
         self.start(record)
 
     def _turns(self, column: str, value: str) -> list[TurnRecord]:
-        assert column in ("task_id", "conversation_id")
+        assert column in ("task_id", "conversation_id")  # never interpolate user input
         with closing(self._c()) as c:
-            rows = c.execute(f"SELECT * FROM turns WHERE {column}=? ORDER BY started_at",
-                             (value,)).fetchall()
-        return [TurnRecord(**dict(zip(_TURN_COLUMNS, r, strict=True))) for r in rows]
+            rows = c.execute(f"SELECT {','.join(_TURN_COLUMNS)} FROM turns WHERE {column}=? "
+                             "ORDER BY started_at", (value,)).fetchall()
+        return [self._turn(r) for r in rows]
+
+    @staticmethod
+    def _turn(row: tuple) -> TurnRecord:
+        d = dict(zip(_TURN_COLUMNS, row, strict=True))
+        d["cached"] = bool(d["cached"])
+        return TurnRecord(**d)
+
+    def turns_since(self, since: float) -> list[TurnRecord]:
+        with closing(self._c()) as c:
+            rows = c.execute(f"SELECT {','.join(_TURN_COLUMNS)} FROM turns WHERE started_at>=? "
+                             "ORDER BY started_at", (since,)).fetchall()
+        return [self._turn(r) for r in rows]
 
     def for_task(self, task_id: str) -> list[TurnRecord]:
         return self._turns("task_id", task_id)

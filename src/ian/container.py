@@ -8,11 +8,13 @@ from functools import cache
 from ian.application.context import ContextService
 from ian.application.deliberation import Deliberation
 from ian.application.jobs import JobRunner
+from ian.application.metrics import MetricsService
 from ian.application.registry import ProviderRegistry
 from ian.application.service import IanService
 from ian.application.tasks import TaskService
 from ian.infrastructure import paths
 from ian.infrastructure.browser.cdp import CdpMinter
+from ian.infrastructure.persistence.answer_cache import SqliteAnswerCache
 from ian.infrastructure.persistence.context_index import SqliteContextIndex
 from ian.infrastructure.persistence.job_store import SqliteJobStore
 from ian.infrastructure.persistence.sqlite_repo import SqliteConversationRepo
@@ -38,6 +40,11 @@ def workspace_repo() -> SqliteWorkspaceRepo:
 
 
 @cache
+def metrics() -> MetricsService:
+    return MetricsService(workspace_repo())
+
+
+@cache
 def tasks() -> TaskService:
     return TaskService(service(), workspace_repo(), context())
 
@@ -50,5 +57,8 @@ def jobs() -> JobRunner:
 @cache
 def service() -> IanService:
     registry = ProviderRegistry.discover(include_fake=os.environ.get("IAN_ENABLE_FAKE") == "1")
+    ttl = float(os.environ.get("IAN_CACHE_TTL_S", 6 * 3600))
     return IanService(registry, EncryptedFileVault(), SqliteConversationRepo(), CdpMinter(),
-                      turn_log=workspace_repo())
+                      turn_log=workspace_repo(),
+                      answer_cache=SqliteAnswerCache(paths.db_path()) if ttl > 0 else None,
+                      cache_ttl_s=ttl)

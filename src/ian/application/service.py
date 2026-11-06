@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 
 from ian.application.policies import Recovery, next_recovery
 from ian.application.ports import (
+    AnswerCache,
     CatalogAdapter,
     ConversationRepo,
     CredentialVault,
@@ -65,6 +66,8 @@ class IanService:
         minter: SessionMinter | None = None,
         on_answer: list[Callable[[AskRequest, AskResult], None]] | None = None,
         turn_log: TurnLog | None = None,
+        answer_cache: AnswerCache | None = None,
+        cache_ttl_s: float = 6 * 3600,
     ):
         self.registry = registry
         self.vault = vault
@@ -74,6 +77,8 @@ class IanService:
         # capture). Failures in an observer never affect the answer.
         self.on_answer: list[Callable[[AskRequest, AskResult], None]] = list(on_answer or [])
         self.turn_log = turn_log
+        self.answer_cache = answer_cache
+        self.cache_ttl_s = cache_ttl_s
         # One in-flight turn per account: web sessions are single-user, and parallel
         # turns on one account starve each other (gemini-web-api devlog, media lock).
         self._locks: defaultdict[tuple[str, str], asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -143,6 +148,11 @@ class IanService:
                     hint="Omit conversation_id to start a new one, or list them with "
                          "ian_conversations.", provider=info.id)
 
+        key = self._cache_key(info.id, request)
+        if key and self.answer_cache is not None:
+            hit = self.answer_cache.get(key, self.cache_ttl_s)
+            if hit is not None:
+                return self._cached_result(info.id, request, *hit)
         record = self._turn_started(info.id, request)
         try:
             async with (self._locks[(info.id, request.account)],
@@ -157,7 +167,11 @@ class IanService:
         except BaseException:
             self._turn_finished(record, None, "internal")
             raise
-        self._turn_finished(record, result.conversation_id, None)
+        self._turn_finished(record, result.conversation_id, None, result)
+        if key and self.answer_cache is not None:
+            self.answer_cache.put(key, info.id, {
+                "text": result.text, "conversation_id": result.conversation_id,
+                "url": result.url, "model": result.model, "applied": dict(result.applied)})
 
         self._remember(info, request, result, state, conversation)
         for observer in self.on_answer:
@@ -180,6 +194,32 @@ class IanService:
 
     # ---- internals -----------------------------------------------------------------
 
+    # Only plain questions are cacheable: no thread, no files, no tools (web search and
+    # research are time-sensitive; images/files are not idempotent), no task/continuation.
+    CACHEABLE_PURPOSES = frozenset({"ask", "deliberation:round1"})
+
+    def _cache_key(self, provider: str, request: AskRequest) -> str | None:
+        purpose = (request.trace or Trace()).purpose
+        if (request.fresh or request.conversation_id or request.files or request.tools
+                or purpose not in self.CACHEABLE_PURPOSES):
+            return None
+        parts = [provider, request.account, request.model or "", request.reasoning or "",
+                 request.assistant or "", request.project or "", request.prompt]
+        return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()
+
+    def _cached_result(self, provider: str, request: AskRequest, data: dict,
+                       created_at: float) -> AskResult:
+        result = AskResult(provider=provider, text=data["text"],
+                           conversation_id=data["conversation_id"], model=data.get("model"),
+                           url=data.get("url"), applied=dict(data.get("applied") or {}),
+                           elapsed_s=0.0, cached_at=created_at)
+        record = self._turn_started(provider, request)
+        if record is not None and self.turn_log is not None:
+            record.cached = True
+            record.model = result.model if isinstance(result.model, str) else None
+        self._turn_finished(record, result.conversation_id, None, None)
+        return result
+
     def _turn_started(self, provider: str, request: AskRequest) -> TurnRecord | None:
         if self.turn_log is None:
             return None
@@ -195,13 +235,21 @@ class IanService:
         return record
 
     def _turn_finished(self, record: TurnRecord | None, conversation_id: str | None,
-                       error_code: str | None) -> None:
+                       error_code: str | None, result: AskResult | None = None) -> None:
         if record is None or self.turn_log is None:
             return
         record.status = "failed" if error_code else "done"
         record.error_code = error_code
         record.conversation_id = conversation_id or record.conversation_id
         record.finished_at = time.time()
+        if result is not None:  # only what the service itself reported
+            model = result.model or result.applied.get("model")
+            record.model = model if isinstance(model, str) else None
+            record.rung = result.rung.value
+            used = [k for k, v in result.applied.items()
+                    if k in ("web_search", "deep_research", "images", "files") and v]
+            used += [str(n) for n in result.applied.get("tool_calls", []) or []]  # type: ignore[union-attr]
+            record.tools_used = ",".join(dict.fromkeys(used)) or None
         self.turn_log.finish(record)
 
     def _creds(self, info: ProviderInfo, account: str) -> Credentials:

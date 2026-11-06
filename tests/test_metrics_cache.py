@@ -1,0 +1,95 @@
+from ian.application.metrics import MetricsService, percentile
+from ian.application.registry import ProviderRegistry
+from ian.application.service import IanService
+from ian.domain.models import AskRequest, Attachment, Credentials, Trace, TurnRecord
+from ian.infrastructure.persistence.answer_cache import SqliteAnswerCache
+from ian.infrastructure.persistence.sqlite_repo import SqliteConversationRepo
+from ian.infrastructure.persistence.workspace_repo import SqliteWorkspaceRepo
+from ian.providers.fake import FakeAdapter
+
+
+def _turn(i, provider="p", status="done", secs=10.0, model=None, cached=False, err=None,
+          tools=None):
+    return TurnRecord(id=f"t{i}", provider=provider, origin="cli", purpose="ask",
+                      prompt_digest="d", prompt_head="h", status=status, started_at=1000.0 + i,
+                      finished_at=1000.0 + i + secs, model=model, cached=cached,
+                      error_code=err, tools_used=tools)
+
+
+class _Src:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def turns_since(self, since):
+        return self.rows
+
+
+def test_percentiles_and_small_sample_honesty():
+    assert percentile([1, 2, 3, 4], 0.5) == 2.5
+    rows = [_turn(i, secs=s) for i, s in enumerate([5, 7, 9])]
+    m = MetricsService(_Src(rows), clock=lambda: 2000).providers()[0]
+    assert m.latency.n == 3 and m.latency.p50 == 7 and m.latency.p95 is None  # n < 5
+
+
+def test_failures_cached_tools_and_health():
+    rows = [_turn(0, secs=4, model="m1", tools="web_search"), _turn(1, secs=6, model="m2"),
+            _turn(2, cached=True, secs=0), _turn(3, status="failed", err="challenge"),
+            _turn(4, status="failed", err="challenge"), _turn(5, status="failed", err="timeout")]
+    m = MetricsService(_Src(rows), clock=lambda: 2000).providers()[0]
+    assert (m.done, m.failed, m.cached) == (2, 3, 1)
+    assert m.latency.n == 2  # cached turn excluded from latency
+    assert m.success_rate == 0.4 and m.consecutive_failures == 3 and m.health == "down"
+    assert m.errors == {"challenge": 2, "timeout": 1} and m.tools == {"web_search": 1}
+    assert set(m.models) == {"m1", "m2"} and m.last_error["code"] == "timeout"
+
+
+def test_unknown_health_without_data():
+    assert MetricsService(_Src([]), clock=lambda: 2000).compact() == {}
+
+
+def _svc(tmp_path, vault, ttl=3600):
+    vault.save(Credentials("fake", "default"))
+    repo = SqliteWorkspaceRepo(tmp_path / "w.db")
+    fake = FakeAdapter()
+    svc = IanService(ProviderRegistry({"fake": fake}), vault,
+                     SqliteConversationRepo(tmp_path / "c.db"), turn_log=repo,
+                     answer_cache=SqliteAnswerCache(tmp_path / "w.db"), cache_ttl_s=ttl)
+    return svc, fake, repo
+
+
+async def test_identical_question_is_served_from_cache(tmp_path, vault):
+    svc, fake, repo = _svc(tmp_path, vault)
+    r1 = await svc.ask(AskRequest("fake", "¿Qué es MCP?"))
+    r2 = await svc.ask(AskRequest("fake", "¿Qué es MCP?"))
+    assert fake.calls == 1 and r2.cached_at and r2.text == r1.text
+    assert r2.conversation_id == r1.conversation_id  # verifiable: points to the original
+    turns = repo.turns_since(0)
+    assert [t.cached for t in turns] == [False, True]
+    await svc.ask(AskRequest("fake", "¿Qué es MCP?", fresh=True))
+    assert fake.calls == 2
+
+
+async def test_never_cached_cases(tmp_path, vault):
+    svc, fake, _ = _svc(tmp_path, vault)
+    f = tmp_path / "a.txt"
+    f.write_text("x")
+    for req in (AskRequest("fake", "q", tools=("web_search",)),
+                AskRequest("fake", "q", files=(Attachment(f),)),
+                AskRequest("fake", "q", trace=Trace(purpose="task"))):
+        await svc.ask(req)
+        await svc.ask(req)
+    assert fake.calls == 6
+    r = await svc.ask(AskRequest("fake", "base"))
+    await svc.ask(AskRequest("fake", "otra", conversation_id=r.conversation_id))
+    await svc.ask(AskRequest("fake", "otra", conversation_id=r.conversation_id))
+    assert fake.calls == 9  # continuations always sent
+
+
+async def test_cache_expires(tmp_path, vault):
+    svc, fake, _ = _svc(tmp_path, vault, ttl=0.0001)
+    await svc.ask(AskRequest("fake", "q"))
+    import asyncio
+
+    await asyncio.sleep(0.01)
+    await svc.ask(AskRequest("fake", "q"))
+    assert fake.calls == 2
