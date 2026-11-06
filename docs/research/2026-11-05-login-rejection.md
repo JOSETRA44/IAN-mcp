@@ -1,44 +1,37 @@
 # Why `ian login gemini` is rejected ("este navegador o aplicación puede no ser seguro")
 
-Investigation 2026-11-05 · Chrome 156.0.8078.81 · Windows 11 · Firefox 159 installed.
+Investigation 2026-11-05 · Chrome 156.0.8078.81 · Windows 11 · nlm 0.13.0 → 0.16.0.
+**Status: root cause NOT yet demonstrated.** A first conclusion ("Google rejects any sign-in
+in a CDP-controlled Chrome") was an overgeneralisation and is retracted below.
 
-## Evidence
-1. **Real failed attempt** (History DB of IAN's dedicated profile):
-   `ServiceLogin → /v3/signin/identifier → /v3/signin/rejected`, twice — right after the
-   email step, before any password or challenge.
-2. **Credential-free reproduction:** a non-existent address is also sent to
-   `/v3/signin/rejected` → Google judges the browser, not the account.
-3. **The entry URL is not the cause.** Same Chrome and flags, four entries, all rejected:
-   bare `ServiceLogin` (IAN's), the official Gemini parameters, Gemini's own "Iniciar
-   sesión" button, and NotebookLM's entry exactly as notebooklm-mcp-cli does it.
-4. **notebooklm-mcp-cli is not a counter-example today.** Its only fresh sign-in on this
-   machine was **2026-06-09**; the 2026-09-22 re-auth used `accountchooser` (no email
-   step) and still required passkey + video selfie. Running the real `nlm login` on a fresh
-   profile today ends in a **false "Successfully authenticated" with 1 cookie** — its
-   `is_logged_in()` treats the signed-out landing page as logged in. Its launch flags and
-   CDP usage are essentially identical to IAN's.
+## Demonstrated
+| # | Fact | Evidence |
+|---|---|---|
+| D1 | IAN's real login (human typing; IAN polling browser-target `Storage.getCookies`) went `ServiceLogin → /v3/signin/identifier → /v3/signin/rejected`, twice | History DB of IAN's dedicated profile |
+| D2 | Rejection happens at the identifier step, also for a non-existent address | screenshot + history, probe runs |
+| D3 | A probe that **types over CDP attached to the page** is rejected with every entry tried (bare ServiceLogin, official Gemini params, Gemini's own button, NotebookLM entry) | 4 runs |
+| D4 | nlm 0.13.0 on a fresh profile reported "Successfully authenticated" with 1 cookie (signed-out landing treated as logged in) — **bug #350, fixed in 0.15.3** | run + CHANGELOG |
+| D5 | The user's `nlm login` (0.16.0, 2026-11-05 19:19) did **not** visit accounts.google.com: it re-extracted an existing session (profile signed in since 2026-06-09 / 09-22) | History DB |
+| D6 | nlm's Chrome launch is identical in 0.13.0 and 0.16.0 | `diff` of `launch_chrome_process` |
+| D7 | nlm's tracker has no "insecure browser" reports; #350 records a verified fresh login (2026-10-05) | `gh issue list` |
 
-## Root cause
-**The user was asked to sign in inside a browser under DevTools remote control (CDP).**
-Google's sign-in now rejects that at the identifier step; it did not in June, which is why
-nlm's old session misled the comparison. This is a design error in IAN, not a Gemini
-quirk: login pages of every major provider treat automated browsers as untrusted, and
-"Sign in with Google" on other services goes through the same Google page.
+## Retracted
+- "Google rejects any fresh sign-in under CDP" — contradicted by D7; D3 only shows that
+  *page-attached CDP typing* is rejected, so that probe cannot discriminate variants.
+- "Entry URL is not the cause" — was concluded from D3, an invalid oracle. **Reopened.**
+- "nlm still signs in fresh today" was never measured either (D4 was the 0.13 bug, D5 a re-extraction).
 
-## Fix direction
-- **Interactive login happens in a normal, non-automated browser window** on a dedicated
-  IAN profile. No debugging port, no automation attached while the human signs in.
-- IAN reads the resulting session from that profile only **after** the user finishes
-  (window closed), and validates it with a real authenticated request — never with a URL
-  heuristic.
-- Dedicated Firefox profile is the simplest such browser here: its profile storage can be
-  read after sign-in without attaching any automation. Chrome remains possible for
-  providers where that is preferable.
-- Per-provider **session extractors** (cookies, localStorage tokens, post-login exchanges)
-  instead of the current cookie-only, Google-shaped model.
-- The `mint` rung is re-evaluated per provider; it must never run an interactive login.
+## Differences IAN vs nlm during interactive sign-in (hypotheses)
+| | IAN 0.1 | nlm 0.13–0.16 |
+|---|---|---|
+| H1 entry | bare `accounts.google.com/ServiceLogin?continue=…` | product URL → product's own sign-in redirect |
+| H2 initial page | URL passed on the command line | no URL; `PUT /json/new?url=` after start |
+| H3 CDP traffic | browser target, `Storage.getCookies`, new socket / 2 s | page target, `Runtime.enable`+`evaluate` / 0.5 s |
+| H4 flags | `--remote-debugging-port=0` | fixed port + `--remote-allow-origins` |
+| H5 process | stdout/stderr → DEVNULL | PIPE + `CREATE_NEW_PROCESS_GROUP` |
 
-## Scope boundary
-IAN uses sessions the user created themselves. It does not implement ways to defeat a
-provider's bot detection, device binding or attestation; where a provider requires those,
-the capability is marked unsupported/`page` and documented as such.
+## Comparable test (pending, human-typed)
+`tools/login_ab.py` launches throwaway profiles: `ian` (exact IAN), `nlm` (exact nlm
+sequence, Gemini URL), `ian-product` (H1/H2), `ian-nopoll` (H3), `plain` (no debug flag,
+control). A human types a non-existent address; the verdict is read from each profile's
+History. Results will be recorded here.
