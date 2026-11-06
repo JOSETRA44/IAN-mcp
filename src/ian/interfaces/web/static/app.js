@@ -182,6 +182,8 @@ document.addEventListener("click", e => {
   if (cp) navigator.clipboard.writeText(cp.dataset.copy).then(() => toast("Copiado"));
 });
 $("#new-ws").onclick = () => newWorkspace();
+$("#cmdk").onclick = () => openPalette();
+if (IS_MAC) $("#cmdk kbd").textContent = "⌘K";
 $("#new-task").onclick = () => S.ws ? go("#/") : newWorkspace();
 $("#task-filter").oninput = e => { S.filter = e.target.value; renderSidebar(); };
 $("#toggle-archived").onclick = () => { S.archived = !S.archived; loadTasks(); };
@@ -442,6 +444,7 @@ function renderTask() {
           <button class="${prefs.layout === "grid" ? "on" : ""}" data-layout="grid" title="Columnas para comparar">▥</button>
           <button class="${prefs.layout === "list" ? "on" : ""}" data-layout="list" title="Una debajo de otra">☰</button></div>
       </div>
+      ${compareTable(t)}
       ${synthesisCard(t.synthesis)}
       <div class="results ${prefs.layout}">${t.assignments.map(resultCard).join("")}</div>
       ${done.length >= 2 && !preferred ? `<p class="subtle center">¿Cuál respuesta te sirvió más? Márcala con ★: IAN usa estas valoraciones para medir qué IA rinde mejor para ti.</p>` : ""}
@@ -467,6 +470,27 @@ function synthesisCard(s) {
     <span class="grow"></span>
     ${s.text ? `<button class="icon-btn" data-copy="${esc(s.text)}" title="Copiar" aria-label="Copiar">⧉</button>` : ""}
     ${s.url ? `<a href="${esc(s.url)}" target="_blank" rel="noopener">abrir ↗</a>` : ""}</div>${body}</div></div>`;
+}
+// One row per assignment with what can be compared objectively; the reading is in the cards.
+function compareTable(t) {
+  const rows = t.assignments.filter(a => a.status === "done" || a.status === "failed");
+  if (rows.length < 2) return "";
+  const durs = rows.filter(a => a.status === "done" && a.started_at && a.finished_at).map(a => a.finished_at - a.started_at);
+  const fastest = durs.length ? Math.min(...durs) : null;
+  const toolsOf = a => Object.entries(a.applied || {}).filter(([k, v]) => v === true && k !== "model").map(([k]) => k);
+  return `<div class="card"><div class="card-inner"><div class="table-wrap"><table class="trace data compare">
+    <thead><tr><th>Enfoque</th><th>IA · modelo usado</th><th class="num">Duración</th><th class="num">Palabras</th><th>Herramientas</th><th>Estado</th><th>Valoración</th></tr></thead>
+    <tbody>${rows.map(a => { const d = a.started_at && a.finished_at ? a.finished_at - a.started_at : null;
+      const v = VERDICTS.find(([x]) => x === a.verdict);
+      return `<tr data-jump="${a.id}" class="${a.verdict === "preferred" ? "pref" : ""}">
+        <td><strong>${esc(a.approach)}</strong></td>
+        <td>${esc(providerName(a.provider))} · <span class="subtle-2">${esc(a.applied && a.applied.model || a.model || "por defecto")}</span></td>
+        <td class="num">${a.status === "done" && d != null ? dur(d) + (d === fastest ? ' <span class="tag">más rápida</span>' : "") : "–"}</td>
+        <td class="num">${a.status === "done" ? words(a.result) : "–"}</td>
+        <td>${toolsOf(a).map(x => `<span class="pill">${esc(x)}</span>`).join(" ") || "–"}</td>
+        <td><span class="dot ${a.status}"></span> ${esc(st(a.status))}${a.error ? ` · <span class="bad-text">${esc(a.error.code || "")}</span>` : ""}</td>
+        <td>${v ? `${v[1]} ${v[2]}` : `<span class="subtle-2">sin valorar</span>`}</td></tr>`; }).join("")}</tbody></table></div>
+    <p class="subtle footnote">“Modelo usado” es el que el servicio informó, no el pedido. Haz clic en una fila para ir a su respuesta.</p></div></div>`;
 }
 function resultCard(a) {
   const badges = Object.entries(a.applied || {}).map(([k, v]) => badge(k, v)).join("");
@@ -521,6 +545,10 @@ function bindTask() {
       try { await api(`/api/tasks/${t.id}`, { method: "DELETE" }); toast("Tarea eliminada"); await loadTasks(); go("#/"); }
       catch (err) { toast(err.message, "bad"); }
     });
+  document.querySelectorAll("[data-jump]").forEach(r => r.onclick = () => {
+    const card = document.querySelector(`[data-asg="${r.dataset.jump}"]`);
+    if (card) { card.scrollIntoView({ behavior: "smooth", block: "start" }); card.classList.add("flash"); setTimeout(() => card.classList.remove("flash"), 1200); }
+  });
   document.querySelectorAll("[data-rerun]").forEach(b => b.onclick = () =>
     act(() => api(`/api/tasks/${t.id}/assignments/${b.dataset.rerun}/rerun`, { method: "POST" }), "Ejecutando de nuevo…"));
   document.querySelectorAll("[data-asg]").forEach(card => {
@@ -596,8 +624,8 @@ async function showObservability() {
         <div class="row" style="margin-bottom:8px"><span class="mono-label grow">Turnos recientes</span>
           <select class="select small" id="f-prov" aria-label="Filtrar IA"><option value="">Todas las IA</option>${r.providers.map(p => `<option value="${p.provider}" ${S.obsFilter.provider === p.provider ? "selected" : ""}>${esc(providerName(p.provider))}</option>`).join("")}</select>
           <select class="select small" id="f-status" aria-label="Filtrar estado"><option value="">Todos</option>${["done", "failed", "cached", "started"].map(s => `<option value="${s}" ${S.obsFilter.status === s ? "selected" : ""}>${st(s)}</option>`).join("")}</select></div>
-        <div class="table-wrap"><table class="trace data"><thead><tr><th>Hora</th><th>IA</th><th>Modelo</th><th>Propósito</th><th>Origen</th><th>Estado</th><th class="num">Duración</th><th>Vía</th><th>Tarea</th></tr></thead>
-          <tbody>${rec.map(x => `<tr><td title="${new Date(x.started_at * 1000).toLocaleString()}">${new Date(x.started_at * 1000).toLocaleTimeString()}</td>
+        <div class="table-wrap"><table class="trace data sortable" id="recent"><thead><tr><th data-sort="t">Hora</th><th data-sort="s">IA</th><th data-sort="s">Modelo</th><th data-sort="s">Propósito</th><th data-sort="s">Origen</th><th data-sort="s">Estado</th><th class="num" data-sort="n">Duración</th><th>Vía</th><th>Tarea</th></tr></thead>
+          <tbody>${rec.map(x => `<tr data-t="${x.started_at}" data-n="${x.elapsed_s ?? -1}"><td title="${new Date(x.started_at * 1000).toLocaleString()}">${new Date(x.started_at * 1000).toLocaleTimeString()}</td>
             <td>${esc(providerName(x.provider))}</td><td>${esc(x.model || "–")}</td><td>${esc(x.purpose)}</td><td>${esc(x.origin)}</td>
             <td><span class="dot ${x.status}"></span> ${esc(st(x.status))}${x.error_code ? ` · <span class="bad-text">${esc(x.error_code)}</span>` : ""}</td>
             <td class="num">${x.elapsed_s == null ? "–" : dur(x.elapsed_s)}</td><td>${esc(x.rung || "–")}${x.tools ? " · " + esc(x.tools) : ""}</td>
@@ -606,9 +634,76 @@ async function showObservability() {
       </div></div>
     </div>`;
   document.querySelectorAll("[data-win]").forEach(b => b.onclick = () => { S.obsHours = +b.dataset.win; showObservability(); });
+  makeSortable($("#recent"));
   $("#obs-refresh").onclick = async () => { await loadState(); showObservability(); };
   $("#f-prov").onchange = e => { S.obsFilter.provider = e.target.value; showObservability(); };
   $("#f-status").onchange = e => { S.obsFilter.status = e.target.value; showObservability(); };
+}
+
+function makeSortable(table) {
+  if (!table) return;
+  table.querySelectorAll("th[data-sort]").forEach((th, col) => {
+    const idx = [...th.parentNode.children].indexOf(th);
+    th.onclick = () => {
+      const asc = th.dataset.dir !== "asc";
+      table.querySelectorAll("th").forEach(x => { delete x.dataset.dir; });
+      th.dataset.dir = asc ? "asc" : "desc";
+      const body = table.tBodies[0], rows = [...body.rows].filter(r => r.cells.length > 1);
+      const key = r => th.dataset.sort === "n" ? +r.dataset.n : th.dataset.sort === "t" ? +r.dataset.t
+        : r.cells[idx].textContent.trim().toLowerCase();
+      rows.sort((a, b) => (key(a) > key(b) ? 1 : key(a) < key(b) ? -1 : 0) * (asc ? 1 : -1));
+      rows.forEach(r => body.appendChild(r));
+    };
+    void col;
+  });
+}
+
+// ---------- command menu (Ctrl/⌘+K): every action and task by name ----------
+function commands() {
+  const items = [
+    { label: "Nueva tarea", hint: "N", run: () => S.ws ? go("#/") : newWorkspace() },
+    { label: "Observabilidad", hint: "O", run: () => go("#/obs") },
+    { label: "Nuevo workspace", run: newWorkspace },
+    { label: S.archived ? "Ver tareas activas" : "Ver tareas archivadas", run: () => { S.archived = !S.archived; loadTasks(); } },
+    ...S.workspaces.filter(w => w.id !== S.ws).map(w => ({ label: `Cambiar a workspace: ${w.name}`, run: () => { S.ws = w.id; S.task = null; loadTasks().then(() => go("#/")); } })),
+    ...S.tasks.map(t => ({ label: t.title, kind: "tarea", status: t.status, run: () => go(`#/t/${t.id}`) })),
+  ];
+  if (S.task) {
+    const t = S.task;
+    items.unshift(
+      { label: "Revisión cruzada de esta tarea", run: () => $("#review") && !$("#review").disabled && $("#review").click() },
+      { label: "Sintetizar esta tarea", run: () => $("#synth") && !$("#synth").disabled && $("#synth").click() },
+      { label: t.archived ? "Restaurar esta tarea" : "Archivar esta tarea", run: () => api(`/api/tasks/${t.id}/archive`, { method: "POST", body: { archived: !t.archived } }).then(() => openTask(t.id)) });
+  }
+  return items;
+}
+function openPalette() {
+  if (document.querySelector(".modal-scrim")) return;
+  const all = commands();
+  let sel = 0, shown = all;
+  modal(`<input class="input palette-q" id="pq" placeholder="Escribe una acción o el nombre de una tarea…" aria-label="Buscar comando" />
+    <div class="palette" id="pl" role="listbox"></div>
+    <div class="subtle-2">↑↓ navegar · Enter ejecutar · Esc cerrar</div>`, (scrim, close) => {
+    scrim.querySelector(".modal").classList.add("wide");
+    const q = $("#pq", scrim), list = $("#pl", scrim);
+    const render = () => {
+      const f = q.value.trim().toLowerCase();
+      shown = all.filter(i => !f || i.label.toLowerCase().includes(f)).slice(0, 12);
+      sel = Math.min(sel, Math.max(0, shown.length - 1));
+      list.innerHTML = shown.map((i, n) => `<div class="pal-item ${n === sel ? "on" : ""}" data-n="${n}" role="option">
+        ${i.kind ? `<span class="dot ${i.status}"></span>` : `<span class="pal-ico">›</span>`}<span class="grow">${esc(i.label)}</span>
+        ${i.kind ? `<span class="subtle-2">${i.kind}</span>` : i.hint ? `<kbd>${i.hint}</kbd>` : ""}</div>`).join("")
+        || `<div class="empty small">Sin resultados</div>`;
+      list.querySelectorAll("[data-n]").forEach(el => el.onclick = () => { close(); shown[+el.dataset.n].run(); });
+    };
+    q.oninput = () => { sel = 0; render(); };
+    q.onkeydown = e => {
+      if (e.key === "ArrowDown") { sel = Math.min(sel + 1, shown.length - 1); render(); e.preventDefault(); }
+      else if (e.key === "ArrowUp") { sel = Math.max(sel - 1, 0); render(); e.preventDefault(); }
+      else if (e.key === "Enter" && shown[sel]) { close(); shown[sel].run(); }
+    };
+    render(); q.focus();
+  });
 }
 
 // ---------- live timers & shortcuts ----------
@@ -620,6 +715,7 @@ setInterval(() => {
 document.addEventListener("keydown", e => {
   const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
   if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && $("#t-run")) { e.preventDefault(); runDraft(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openPalette(); return; }
   if (typing || e.ctrlKey || e.metaKey || e.altKey || document.querySelector(".modal-scrim")) return;
   if (e.key === "n") { e.preventDefault(); S.ws ? go("#/") : newWorkspace(); }
   else if (e.key === "/") { e.preventDefault(); $("#task-filter").focus(); }

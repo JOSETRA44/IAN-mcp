@@ -116,3 +116,29 @@ button.ctx-item { text-align: left; width: 100%; font: inherit; }
   .asg-n { display: none; }
   .kpis { grid-template-columns: 1fr 1fr; }
 }
+
+/* ---- comparison table ---- */
+.compare tbody tr { cursor: pointer; }
+.compare tr.pref td { background: rgba(10,10,10,.04); }
+.tag { font: 9.5px var(--mono); color: var(--ok); border: 1px solid #b7ebc8; background: #ecfdf3;
+  padding: 0 5px; border-radius: 5px; margin-left: 4px; }
+.card.flash { animation: flash 1.2s var(--ease); }
+@keyframes flash { 0% { box-shadow: 0 0 0 3px var(--blue-3); } 100% { box-shadow: none; } }
+.sortable th[data-sort] { cursor: pointer; user-select: none; }
+.sortable th[data-sort]:hover { color: var(--blue); }
+.sortable th[data-dir="asc"]:after { content: " ↑"; }
+.sortable th[data-dir="desc"]:after { content: " ↓"; }
+
+/* ---- command menu ---- */
+.modal.wide { width: min(620px, 94vw); }
+.palette { display: flex; flex-direction: column; gap: 2px; max-height: 380px; overflow: auto; }
+.pal-item { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 10px;
+  cursor: pointer; font-size: 13.5px; }
+.pal-item.on, .pal-item:hover { background: var(--ink-0); color: #fff; }
+.pal-item.on .subtle-2, .pal-item:hover .subtle-2 { color: rgba(255,255,255,.6); }
+.pal-ico { width: 7px; color: var(--blue); }
+.palette-q { font-size: 15px; padding: 12px 14px; }
+.cmdk { display: flex; align-items: center; gap: 8px; width: 100%; border: 1px solid #e2e5ee;
+  background: rgba(255,255,255,.7); border-radius: 10px; padding: 7px 10px; cursor: pointer;
+  color: var(--muted-2); font-size: 12.5px; margin: 0 0 10px; }
+.cmdk kbd { margin-left: auto; }
