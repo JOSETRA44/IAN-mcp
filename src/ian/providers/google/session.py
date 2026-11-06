@@ -16,64 +16,27 @@ Measured facts this code is built on (docs/research/2026-11-05-session-evidence.
 
 from __future__ import annotations
 
-import asyncio
 import random
 import re
 import time
-from typing import Any, Literal
-
-from curl_cffi.requests import AsyncSession
-from curl_cffi.requests.exceptions import RequestException
 
 from ian.domain.errors import NeedsMint, NeedsUser, SessionStale, UpstreamError
 from ian.domain.models import Credentials
+from ian.providers._sdk.web import WebSession
 
 ROTATE_URL = "https://accounts.google.com/RotateCookies"
 MIN_ROTATE_INTERVAL_S = 600
-IMPERSONATE = "chrome"
 _TOKEN_RES = {
     "at": re.compile(r'"SNlM0e":"([^"]+)"'),
     "bl": re.compile(r'"cfb2h":"([^"]+)"'),
     "sid": re.compile(r'"FdrFJe":"([^"]+)"'),
 }
-_TRACKED_DOMAIN = re.compile(r"(^|\.)google\.com$|(^|\.)googleusercontent\.com$")
 
 
-class GoogleWebSession:
+class GoogleWebSession(WebSession):
     def __init__(self, creds: Credentials, provider_name: str, login_hint: str):
-        self.creds = creds
-        self.provider_name = provider_name
+        super().__init__(creds, provider_name, ("google.com", "googleusercontent.com"))
         self.login_hint = login_hint
-        self.http = AsyncSession(impersonate=IMPERSONATE, timeout=(15, 120))  # (connect, read)
-        for c in creds.cookies:
-            if _TRACKED_DOMAIN.search((c.get("domain") or "").lstrip(".")):
-                self.http.cookies.set(c["name"], c["value"], domain=c.get("domain", ""),
-                                      path=c.get("path") or "/")
-
-    async def __aenter__(self) -> GoogleWebSession:
-        return self
-
-    async def __aexit__(self, *exc: object) -> None:
-        self.sync_back()
-        await self.http.close()
-
-    async def request(self, method: Literal["GET", "POST"], url: str, **kw: Any) -> Any:
-        """HTTP with one retry on transient network failures (DNS, connect, reset).
-
-        Network trouble is not an auth problem: it must surface as a typed, retryable
-        UpstreamError — never as a raw curl traceback, never as SessionStale (which
-        would make the recovery policy relaunch a browser for nothing)."""
-        for attempt in (1, 2):
-            try:
-                return await self.http.request(method, url, **kw)
-            except RequestException as exc:
-                if attempt == 2:
-                    raise UpstreamError(
-                        f"Network error talking to {self.provider_name}: "
-                        f"{type(exc).__name__}", provider=self.creds.provider,
-                        hint="Check the internet connection/DNS and retry.") from None
-                await asyncio.sleep(2)
-        raise AssertionError("unreachable")
 
     # ---- tokens --------------------------------------------------------------------
 
@@ -115,21 +78,6 @@ class GoogleWebSession:
     def invalidate_tokens(self) -> None:
         for k in ("at", "bl", "sid"):
             self.creds.tokens.pop(k, None)
-
-    # ---- cookies back into the vault model ----------------------------------------
-
-    def sync_back(self) -> None:
-        """Copy the jar (incl. rotated values) back into creds so the vault persists it."""
-        merged: dict[tuple[str, str, str], dict[str, Any]] = {
-            (c["name"], c.get("domain", ""), c.get("path") or "/"): c for c in self.creds.cookies}
-        for ck in self.http.cookies.jar:
-            key = (ck.name, ck.domain or "", ck.path or "/")
-            prev = merged.get(key, {})
-            merged[key] = {**prev, "name": ck.name, "value": ck.value or "",
-                           "domain": ck.domain or "", "path": ck.path or "/",
-                           "expires": ck.expires if ck.expires is not None else -1,
-                           "secure": bool(ck.secure)}
-        self.creds.cookies = list(merged.values())
 
     def _dead_session(self, why: str) -> Exception:
         if self.creds.owner != "ian":

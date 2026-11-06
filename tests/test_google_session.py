@@ -19,7 +19,7 @@ class _Flaky:
 
 @pytest.fixture
 def session(monkeypatch):
-    monkeypatch.setattr("ian.providers.google.session.asyncio.sleep", _no_sleep)
+    monkeypatch.setattr("ian.providers._sdk.web.asyncio.sleep", _no_sleep)
     return GoogleWebSession(Credentials("gemini", "a"), "Gemini", "login")
 
 
