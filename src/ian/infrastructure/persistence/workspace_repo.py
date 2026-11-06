@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import time
 from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
@@ -35,6 +36,8 @@ CREATE TABLE IF NOT EXISTS turns (
 CREATE INDEX IF NOT EXISTS ix_turns_task ON turns(task_id, started_at);
 CREATE INDEX IF NOT EXISTS ix_turns_conv ON turns(conversation_id, started_at);
 CREATE INDEX IF NOT EXISTS ix_turns_started ON turns(started_at);
+CREATE TABLE IF NOT EXISTS work_orders (
+  id TEXT PRIMARY KEY, task_id TEXT NOT NULL, data TEXT NOT NULL, created_at REAL NOT NULL);
 """
 _TURN_COLUMNS = ("id", "provider", "origin", "purpose", "prompt_digest", "prompt_head",
                  "status", "started_at", "conversation_id", "task_id", "assignment_id",
@@ -93,6 +96,41 @@ class SqliteWorkspaceRepo:
                                               ensure_ascii=False))
                 for i, a in enumerate(task.assignments)])
 
+    def save_assignment(self, task_id: str, a: Assignment) -> None:
+        """Write one assignment row (and touch the task) — safe across processes."""
+        data = json.dumps({**asdict(a), "tools": list(a.tools)}, ensure_ascii=False)
+        with closing(self._c()) as c, c:
+            c.execute("UPDATE assignments SET data=? WHERE id=? AND task_id=?",
+                      (data, a.id, task_id))
+            c.execute("UPDATE tasks SET updated_at=? WHERE id=?", (time.time(), task_id))
+
+    def save_synthesis(self, task_id: str, synthesis: dict) -> None:
+        with closing(self._c()) as c, c:
+            c.execute("UPDATE tasks SET synthesis=?, updated_at=? WHERE id=?",
+                      (json.dumps(synthesis, ensure_ascii=False), time.time(), task_id))
+
+    def set_archived(self, task_id: str, archived: bool) -> None:
+        with closing(self._c()) as c, c:
+            c.execute("UPDATE tasks SET archived=? WHERE id=?", (int(archived), task_id))
+
+    # ---- work orders (what a detached worker must execute) ---------------------------
+
+    def save_orders(self, orders: list[dict]) -> None:
+        with closing(self._c()) as c, c:
+            c.executemany("INSERT INTO work_orders VALUES (?,?,?,?)", [
+                (o["id"], o["task_id"], json.dumps(o, ensure_ascii=False), time.time())
+                for o in orders])
+
+    def load_orders(self, ids: list[str]) -> list[dict]:
+        with closing(self._c()) as c:
+            rows = c.execute(f"SELECT data FROM work_orders WHERE id IN "
+                             f"({','.join('?' * len(ids))})", ids).fetchall() if ids else []
+        return [json.loads(r[0]) for r in rows]
+
+    def delete_orders(self, ids: list[str]) -> None:
+        with closing(self._c()) as c, c:
+            c.executemany("DELETE FROM work_orders WHERE id=?", [(i,) for i in ids])
+
     def task(self, task_id: str) -> Task | None:
         with closing(self._c()) as c:
             r = c.execute("SELECT id, workspace_id, title, brief, context_from, synthesis, "
@@ -116,6 +154,13 @@ class SqliteWorkspaceRepo:
                 a.error = {"code": "interrupted", "message": "The IAN process running this "
                            "assignment ended before it finished.", "hint": "Run it again."}
             task.assignments.append(a)
+        s = task.synthesis
+        spid = s.get("pid") if s else None
+        if s and s.get("status") == "running" and isinstance(spid, int) and spid \
+                and spid != os.getpid() and not _pid_alive(spid):
+            task.synthesis = {**s, "status": "failed", "error": {
+                "code": "interrupted", "message": "The IAN process running the synthesis ended "
+                "before it finished.", "hint": "Run it again."}}
         return task
 
     def tasks(self, ws_id: str, archived: bool = False) -> list[Task]:

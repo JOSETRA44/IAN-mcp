@@ -8,6 +8,12 @@ Actions beyond "run": continue an assignment, cross-review (each sees the others
 anonymised by approach, and critiques/revises in its own thread) and synthesize (one AI
 compares the results). Every turn carries a Trace(task_id, assignment_id), so the turn log
 explains every conversation the task produced.
+
+Execution: every action becomes work orders (stored). With a `spawner` (the UI and MCP
+processes), a detached `ian worker` process executes them, so closing the browser tab, the
+UI server or the agent does not kill running work. Without one (tests, the worker itself)
+they run in this process. Each assignment is written as its own row, so several workers
+can update one task concurrently without losing each other's results.
 """
 
 from __future__ import annotations
@@ -17,6 +23,7 @@ import os
 import time
 import uuid
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -76,10 +83,12 @@ def _clip(text: str | None, n: int = RESULT_CHARS) -> str:
 
 
 class TaskService:
-    def __init__(self, service, repo: WorkspaceRepo, context=None):
+    def __init__(self, service, repo: WorkspaceRepo, context=None,
+                 spawner: Callable[[list[str]], int] | None = None):
         self.svc = service  # IanService
         self.repo = repo
         self.context = context  # ContextService (optional: context_from injection)
+        self.spawner = spawner  # starts a detached worker for order ids, returns its pid
         self._locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._running: set[asyncio.Task[None]] = set()
 
@@ -125,13 +134,9 @@ class TaskService:
     def run(self, task_id: str, origin: str = "ui") -> Task:
         """Start every assignment that is not done (pending, failed or interrupted)."""
         task = self.get(task_id)
-        for a in task.assignments:
-            if a.status in ("done", "running"):
-                continue
-            self._spawn(task.id, a.id, self._run_prompt(task, a), None, "task", origin,
-                        kind="run")
-        return self._mark_running(task_id, [a.id for a in task.assignments
-                                            if a.status not in ("done", "running")])
+        return self._dispatch(task_id, [
+            self._order(task.id, a.id, self._run_prompt(task, a), None, "task", origin, "run")
+            for a in task.assignments if a.status not in ("done", "running")])
 
     def rerun(self, task_id: str, assignment_id: str, origin: str = "ui") -> Task:
         """Run ONE assignment again from scratch, in a new conversation (retry a failure,
@@ -140,9 +145,8 @@ class TaskService:
         a = self._assignment(task, assignment_id)
         if a.status == "running":
             raise ConversationNotFound("This assignment is already running.")
-        self._spawn(task.id, a.id, self._run_prompt(task, a), None, "task", origin,
-                    kind="rerun")
-        return self._mark_running(task_id, [a.id])
+        return self._dispatch(task_id, [self._order(task.id, a.id, self._run_prompt(task, a),
+                                                    None, "task", origin, "rerun")])
 
     VERDICTS = ("preferred", "useful", "wrong")
 
@@ -155,17 +159,17 @@ class TaskService:
         target = self._assignment(task, assignment_id)
         if verdict == "preferred":
             for a in task.assignments:
-                if a.verdict == "preferred":
+                if a.verdict == "preferred" and a.id != target.id:
                     a.verdict = "useful"
+                    self.repo.save_assignment(task_id, a)
         target.verdict, target.verdict_by = verdict, (by if verdict else None)
-        self.repo.save_task(task)
-        return task
+        self.repo.save_assignment(task_id, target)
+        return self.get(task_id)
 
     def archive(self, task_id: str, archived: bool = True) -> Task:
-        task = self.get(task_id)
-        task.archived = archived
-        self.repo.save_task(task)
-        return task
+        self.get(task_id)
+        self.repo.set_archived(task_id, archived)
+        return self.get(task_id)
 
     def delete(self, task_id: str) -> None:
         task = self.get(task_id)
@@ -179,21 +183,21 @@ class TaskService:
         a = self._assignment(task, assignment_id)
         if not a.conversation_id:
             raise ConversationNotFound("This assignment has no conversation yet; run it first.")
-        self._spawn(task.id, a.id, prompt, a.conversation_id, "task:continue", origin,
-                    kind="continue")
-        return self._mark_running(task_id, [a.id])
+        return self._dispatch(task_id, [self._order(task.id, a.id, prompt, a.conversation_id,
+                                                    "task:continue", origin, "continue")])
 
     def cross_review(self, task_id: str, origin: str = "ui") -> Task:
         task = self.get(task_id)
         done = [a for a in task.assignments if a.status == "done" and a.conversation_id]
         if len(done) < 2:
             raise ConversationNotFound("Cross-review needs at least two finished assignments.")
+        orders = []
         for a in done:
             others = "\n\n".join(f"### Approach: {o.approach}\n{_clip(o.result)}"
                                  for o in done if o.id != a.id)
-            self._spawn(task.id, a.id, REVIEW_PROMPT.format(others=others), a.conversation_id,
-                        "task:review", origin, kind="review")
-        return self._mark_running(task_id, [a.id for a in done])
+            orders.append(self._order(task.id, a.id, REVIEW_PROMPT.format(others=others),
+                                      a.conversation_id, "task:review", origin, "review"))
+        return self._dispatch(task_id, orders)
 
     def synthesize(self, task_id: str, provider: str, origin: str = "ui") -> Task:
         task = self.get(task_id)
@@ -203,14 +207,17 @@ class TaskService:
         self.svc.registry.get(provider)
         results = "\n\n".join(f"### Approach: {a.approach}\n{_clip(a.result)}" for a in done)
         prompt = SYNTHESIS_PROMPT.format(brief=task.brief, results=results)
-        task.synthesis = {"provider": provider, "status": "running", "pid": os.getpid(),
-                          "started_at": time.time()}
-        task.updated_at = time.time()
-        self.repo.save_task(task)
-        job = asyncio.create_task(self._synthesis(task_id, provider, prompt, origin))
-        self._running.add(job)
-        job.add_done_callback(self._running.discard)
-        return task
+        order = {"id": _new_id("ord"), "kind": "synthesis", "task_id": task_id,
+                 "provider": provider, "prompt": prompt, "origin": origin}
+        if self.spawner is None:
+            pid = os.getpid()
+            self._start(order)
+        else:
+            self.repo.save_orders([order])
+            pid = self.spawner([order["id"]])
+        self.repo.save_synthesis(task_id, {"provider": provider, "status": "running",
+                                           "pid": pid, "started_at": time.time()})
+        return self.get(task_id)
 
     async def wait(self, task_id: str, timeout: float = 600) -> Task:
         """Block until no assignment/synthesis of the task is running (CLI/MCP helper)."""
@@ -262,34 +269,65 @@ class TaskService:
                 return a
         raise ConversationNotFound(f"No assignment {assignment_id} in {task.id}.")
 
-    def _mark_running(self, task_id: str, ids: list[str]) -> Task:
+    @staticmethod
+    def _order(task_id: str, assignment_id: str, prompt: str, conversation_id: str | None,
+               purpose: str, origin: str, run_kind: str) -> dict[str, Any]:
+        return {"id": _new_id("ord"), "kind": "assignment", "task_id": task_id,
+                "assignment_id": assignment_id, "prompt": prompt,
+                "conversation_id": conversation_id, "purpose": purpose, "origin": origin,
+                "run_kind": run_kind}
+
+    def _dispatch(self, task_id: str, orders: list[dict[str, Any]]) -> Task:
+        """Mark the orders' assignments running and start them (here or in a worker)."""
+        if not orders:
+            return self.get(task_id)
+        if self.spawner is None:
+            pid = os.getpid()
+        else:
+            self.repo.save_orders(orders)
+            pid = self.spawner([o["id"] for o in orders])
         task = self.get(task_id)
+        ids = {o["assignment_id"] for o in orders}
         for a in task.assignments:
             if a.id in ids:
-                a.status, a.error, a.pid, a.started_at = "running", None, os.getpid(), time.time()
+                a.status, a.error, a.pid, a.started_at = "running", None, pid, time.time()
                 a.finished_at = None
-        task.updated_at = time.time()
-        self.repo.save_task(task)
-        return task
+                self.repo.save_assignment(task_id, a)
+        if self.spawner is None:
+            for o in orders:
+                self._start(o)
+        return self.get(task_id)
 
-    def _spawn(self, task_id: str, assignment_id: str, prompt: str,
-               conversation_id: str | None, purpose: str, origin: str, *, kind: str) -> None:
-        job = asyncio.create_task(self._execute(task_id, assignment_id, prompt,
-                                                conversation_id, purpose, origin, kind))
+    def _start(self, order: dict[str, Any]) -> None:
+        job = asyncio.create_task(self._perform(order))
         self._running.add(job)
         job.add_done_callback(self._running.discard)
 
+    async def _perform(self, o: dict[str, Any]) -> None:
+        if o["kind"] == "synthesis":
+            await self._synthesis(o["task_id"], o["provider"], o["prompt"], o["origin"])
+        else:
+            await self._execute(o["task_id"], o["assignment_id"], o["prompt"],
+                                o.get("conversation_id"), o["purpose"], o["origin"],
+                                o["run_kind"])
+
+    async def run_orders(self, order_ids: list[str]) -> None:
+        """Worker entry point: execute stored orders concurrently, then forget them."""
+        orders = self.repo.load_orders(order_ids)
+        try:
+            await asyncio.gather(*(self._perform(o) for o in orders))
+        finally:
+            self.repo.delete_orders([o["id"] for o in orders])
+
     async def _update(self, task_id: str, assignment_id: str, **changes: Any) -> None:
-        async with self._locks[task_id]:  # re-read: sibling assignments update concurrently
-            task = self.get(task_id)
-            a = self._assignment(task, assignment_id)
+        async with self._locks[assignment_id]:
+            a = self._assignment(self.get(task_id), assignment_id)
             history_entry = changes.pop("history_entry", None)
             for k, v in changes.items():
                 setattr(a, k, v)
             if history_entry:
                 a.history.append(history_entry)
-            task.updated_at = time.time()
-            self.repo.save_task(task)
+            self.repo.save_assignment(task_id, a)  # only this row: siblings run elsewhere
 
     async def _execute(self, task_id: str, assignment_id: str, prompt: str,
                        conversation_id: str | None, purpose: str, origin: str,
@@ -329,8 +367,8 @@ class TaskService:
                                        "conversation_id": r.conversation_id, "url": r.url}
         except IanError as exc:
             outcome = {"status": "failed", "error": exc.to_dict()}
-        async with self._locks[task_id]:
-            task = self.get(task_id)
-            task.synthesis = {**(task.synthesis or {}), **outcome, "finished_at": time.time()}
-            task.updated_at = time.time()
-            self.repo.save_task(task)
+        except Exception as exc:  # recorded, never lost
+            outcome = {"status": "failed", "error": {"code": "internal",
+                                                     "message": f"{type(exc).__name__}: {exc}"}}
+        current = self.get(task_id).synthesis or {}
+        self.repo.save_synthesis(task_id, {**current, **outcome, "finished_at": time.time()})

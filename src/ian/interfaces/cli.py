@@ -307,6 +307,14 @@ def tasks(workspace: Annotated[str | None, typer.Argument()] = None) -> None:
         typer.echo(f"{t.id}  {t.status:8} {t.title[:50]:50} {providers}")
 
 
+@app.command(hidden=True)
+def worker(order_ids: list[str]) -> None:
+    """Execute stored task work orders (started by the UI/MCP; not for direct use)."""
+    from ian.container import task_worker
+
+    asyncio.run(task_worker().run_orders(order_ids))
+
+
 @app.command()
 def mcp() -> None:
     """Run the MCP server on stdio (what agents launch)."""

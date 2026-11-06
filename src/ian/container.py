@@ -46,6 +46,18 @@ def metrics() -> MetricsService:
 
 @cache
 def tasks() -> TaskService:
+    """Task work runs in detached `ian worker` processes so it survives the UI server and
+    the agent's MCP process. IAN_TASKS_INPROCESS=1 keeps it in this process."""
+    from ian.infrastructure.process import spawn_worker
+
+    inprocess = os.environ.get("IAN_TASKS_INPROCESS") == "1"
+    return TaskService(service(), workspace_repo(), context(),
+                       spawner=None if inprocess else spawn_worker)
+
+
+@cache
+def task_worker() -> TaskService:
+    """What `ian worker` uses: executes orders here, never spawns further."""
     return TaskService(service(), workspace_repo(), context())
 
 

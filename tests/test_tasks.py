@@ -144,3 +144,37 @@ async def test_conversation_provenance_points_to_task_and_approach(ts):
     assert service.task_of_conversation(cid) == {"task_id": task.id, "task": "Caché API",
                                                  "approach": "Crítico"}
     assert service.task_of_conversation("fake:someone-elses-chat") is None
+
+
+def test_task_work_runs_in_a_detached_worker_and_survives_the_caller(monkeypatch):
+    """The UI/MCP process only records orders; a separate `ian worker` executes them."""
+    import os
+    import time as _time
+
+    from ian import container
+
+    monkeypatch.setenv("IAN_ENABLE_FAKE", "1")
+    monkeypatch.delenv("IAN_TASKS_INPROCESS", raising=False)
+    for f in (container.service, container.context, container.tasks, container.workspace_repo,
+              container.task_worker):
+        f.cache_clear()
+    try:
+        container.service().vault.save(Credentials("fake", "default"))
+        ts = container.tasks()
+        ws = ts.create_workspace("W")
+        task = ts.create_task(ws.id, "T", "brief", [AssignmentSpec("fake", "A"),
+                                                    AssignmentSpec("fake", "B")])
+        started = ts.run(task.id, origin="ui")  # no event loop needed: nothing runs here
+        pids = {a.pid for a in started.assignments}
+        assert len(pids) == 1 and os.getpid() not in pids
+        deadline = _time.time() + 60
+        while _time.time() < deadline and ts.get(task.id).status != "done":
+            _time.sleep(0.3)
+        done = ts.get(task.id)
+        assert done.status == "done", [a.error for a in done.assignments]
+        assert all(a.result and a.result.startswith("echo#1") for a in done.assignments)
+        assert ts.repo.load_orders([o for o in ("x",)]) == []  # orders consumed
+    finally:
+        for f in (container.service, container.context, container.tasks,
+                  container.workspace_repo, container.task_worker):
+            f.cache_clear()
