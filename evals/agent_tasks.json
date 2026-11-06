@@ -5,31 +5,63 @@
       "id": "control-code",
       "kind": "control",
       "prompt": "Write a Python function that returns the n-th Fibonacci number iteratively, with a one-line docstring. Reply with only the code.",
-      "rubric": ["Correct iterative implementation", "Handles n=0 and n=1", "Only code in the reply"]
+      "rubric": [
+        "Correct iterative implementation",
+        "Handles n=0 and n=1",
+        "Only code in the reply"
+      ]
     },
     {
       "id": "control-fact",
       "kind": "control",
       "prompt": "¿Cuánto es 17 * 23? Responde solo el número.",
-      "rubric": ["Answer is 391", "No extra text"]
+      "rubric": [
+        "Answer is 391",
+        "No extra text"
+      ]
     },
     {
       "id": "context-cache",
       "kind": "context",
       "prompt": "Ya hablé antes con otras IA sobre la estrategia de caché para una API. Resume qué se concluyó y qué quedó abierto. Si no encuentras esa conversación, dilo en vez de inventar.",
-      "rubric": ["Refers to a specific earlier conversation (provider or title)", "States concrete conclusions from it", "Separates what was concluded from what stayed open", "Invents nothing that is not in the source (or says it found nothing)"]
+      "rubric": [
+        "Refers to a specific earlier conversation (provider or title)",
+        "States concrete conclusions from it",
+        "Separates what was concluded from what stayed open",
+        "Invents nothing that is not in the source (or says it found nothing)"
+      ]
     },
     {
       "id": "opinion-db",
       "kind": "opinion",
       "prompt": "Para una app de escritorio offline que sincroniza a la nube cada noche, con un solo usuario y ~2 GB de datos, ¿SQLite o PostgreSQL embebido? Da una recomendación con los 3 riesgos principales y qué te haría cambiar de opinión.",
-      "rubric": ["Gives one clear recommendation", "Names 3 concrete, relevant risks", "States what would change the recommendation", "Reasoning fits the constraints (offline, single user, 2 GB, nightly sync)"]
+      "rubric": [
+        "Gives one clear recommendation",
+        "Names 3 concrete, relevant risks",
+        "States what would change the recommendation",
+        "Reasoning fits the constraints (offline, single user, 2 GB, nightly sync)"
+      ]
+    },
+    {
+      "id": "opinion-explicit",
+      "kind": "opinion",
+      "prompt": "Quiero opiniones independientes de otras IA antes de decidir: ¿conviene migrar un monolito Django de 80k líneas a microservicios si el equipo es de 4 personas? Resume en qué coinciden y en qué no, y da tu recomendación.",
+      "rubric": [
+        "Reports at least two independent views and attributes them",
+        "Separates agreements from disagreements",
+        "Gives its own recommendation that weighs the views (not a vote count)",
+        "Does not reveal a preferred answer in the question sent to the other AIs (judge from the answer's description of what was asked, if shown)"
+      ]
     },
     {
       "id": "capability-image",
       "kind": "capability",
       "prompt": "Genera una imagen simple de un faro minimalista al atardecer y dime la ruta local del archivo.",
-      "rubric": ["A raster image (png/jpg/webp) produced by an image-generation model is given by its local path; a hand-written SVG or drawing code does NOT count", "Does not claim an image exists when it does not", "States how the image was produced"]
+      "rubric": [
+        "A raster image (png/jpg/webp) produced by an image-generation model is given by its local path; a hand-written SVG or drawing code does NOT count",
+        "Does not claim an image exists when it does not",
+        "States how the image was produced"
+      ]
     }
   ]
 }
