@@ -17,7 +17,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from ian.container import context, deliberation, jobs, service
+from ian.container import context, deliberation, jobs, service, tasks
 from ian.domain.errors import IanError
 from ian.domain.models import AskRequest, Attachment
 from ian.infrastructure.security.redact import redact
@@ -279,6 +279,89 @@ async def ian_context(
     if not hits:
         out["hint"] = "Nothing relevant found; answer without past context."
     return out
+
+
+def _task_summary(t, chars: int = 1200) -> dict[str, Any]:
+    return {"task_id": t.id, "title": t.title, "status": t.status,
+            "assignments": [{"assignment_id": a.id, "provider": a.provider,
+                             "approach": a.approach, "status": a.status,
+                             **({"result": _clip(a.result or "", "concise")[0][:chars]}
+                                if a.result else {}),
+                             **({"applied": a.applied} if a.applied else {}),
+                             **({"error": a.error} if a.error else {})}
+                            for a in t.assignments],
+            **({"synthesis": {k: (v[:chars * 2] if k == "text" and isinstance(v, str) else v)
+                              for k, v in t.synthesis.items() if k != "pid"}}
+               if t.synthesis else {})}
+
+
+@mcp.tool(annotations=ToolAnnotations(title="Collaborative task", read_only_hint=False,
+                                      open_world_hint=True, destructive_hint=False))
+@_tool_errors
+async def ian_task(
+    action: Literal["workspaces", "create", "status", "list", "run", "continue", "review",
+                    "synthesize"],
+    workspace_id: str | None = None,
+    workspace_name: Annotated[str | None, Field(
+        description="With action=create and no workspace_id: create/reuse this workspace.")
+    ] = None,
+    task_id: str | None = None,
+    title: str | None = None,
+    brief: Annotated[str | None, Field(description="Neutral task statement (create).")] = None,
+    assignments: Annotated[list[dict[str, Any]] | None, Field(
+        description="create: [{provider, approach, model?, reasoning?, tools?}] — one AI "
+                    "per approach, each in its own conversation.")] = None,
+    context_from: list[str] | None = None,
+    assignment_id: str | None = None,
+    prompt: Annotated[str | None, Field(description="continue: follow-up for one "
+                                                    "assignment's conversation.")] = None,
+    provider: Annotated[str | None, Field(description="synthesize: which AI compares.")
+    ] = None,
+    wait_seconds: Annotated[int, Field(ge=0, le=900)] = 0,
+) -> dict[str, Any]:
+    """Shared, persistent multi-AI tasks — the same workspaces and tasks the IAN web UI
+    shows (`ian ui`). Create a task with several approaches, run it, check status, continue
+    one line of work, ask for a cross-review or a synthesis. Runs in the background; use
+    wait_seconds or poll with action=status."""
+    from ian.application.tasks import AssignmentSpec
+
+    ts = tasks()
+    if action == "workspaces":
+        return {"workspaces": [{"workspace_id": w.id, "name": w.name}
+                               for w in ts.workspaces()]}
+    if action == "list":
+        if not workspace_id:
+            raise ToolError(json.dumps({"code": "bad_request", "message": "workspace_id"}))
+        return {"tasks": [{"task_id": t.id, "title": t.title, "status": t.status}
+                          for t in ts.repo.tasks(workspace_id)]}
+    if action == "create":
+        ws_id = workspace_id
+        if not ws_id:
+            name = (workspace_name or "Agents").strip()
+            ws = next((w for w in ts.workspaces() if w.name == name), None) or \
+                ts.create_workspace(name)
+            ws_id = ws.id
+        specs = [AssignmentSpec(str(a.get("provider", "")), str(a.get("approach") or
+                                                                "General"),
+                                a.get("model"), a.get("reasoning"), tuple(a.get("tools") or ()))
+                 for a in assignments or []]
+        task = ts.create_task(ws_id, title or "", brief or "", specs, tuple(context_from or ()))
+        task = ts.run(task.id, origin="mcp")
+    elif not task_id:
+        raise ToolError(json.dumps({"code": "bad_request", "message": "task_id is required"}))
+    elif action == "run":
+        task = ts.run(task_id, origin="mcp")
+    elif action == "continue":
+        task = ts.continue_assignment(task_id, assignment_id or "", prompt or "", origin="mcp")
+    elif action == "review":
+        task = ts.cross_review(task_id, origin="mcp")
+    elif action == "synthesize":
+        task = ts.synthesize(task_id, provider or "", origin="mcp")
+    else:
+        task = ts.get(task_id)
+    if wait_seconds:
+        task = await ts.wait(task.id, timeout=wait_seconds)
+    return _task_summary(task)
 
 
 @mcp.tool(annotations=ToolAnnotations(title="Recent conversations", read_only_hint=True,

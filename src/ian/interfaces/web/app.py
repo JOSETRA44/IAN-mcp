@@ -1,0 +1,212 @@
+"""Web interface (Starlette). Thin: translates HTTP to TaskService / ContextService / catalog
+calls and serialises results. No task logic lives here — the MCP tools and the CLI call the
+same application services.
+
+Security: binds to loopback only; every /api call must carry the per-process token that is
+injected into the served page (another site in the browser cannot read it, so it cannot
+spend the user's web-plan quota); artifacts are served only from IAN's artifacts folder.
+"""
+
+from __future__ import annotations
+
+import secrets
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
+
+from ian.application.tasks import AssignmentSpec
+from ian.container import context, service, tasks
+from ian.domain.errors import IanError
+from ian.domain.models import Task
+from ian.infrastructure import paths
+from ian.infrastructure.security.redact import redact
+
+STATIC = Path(__file__).with_name("static")
+TOKEN = secrets.token_urlsafe(24)
+
+
+def task_view(task: Task, *, with_trace: bool = False) -> dict[str, Any]:
+    d = asdict(task)
+    d["status"] = task.status
+    if with_trace:
+        d["trace"] = tasks().trace(task.id)
+    return d
+
+
+def _err(exc: IanError, status: int = 400) -> JSONResponse:
+    return JSONResponse({"error": {k: (redact(v) if isinstance(v, str) else v)
+                                   for k, v in exc.to_dict().items()}}, status_code=status)
+
+
+async def _body(request: Request) -> dict[str, Any]:
+    try:
+        data = await request.json()
+        return data if isinstance(data, dict) else {}
+    except ValueError:
+        return {}
+
+
+def _authorized(request: Request) -> bool:
+    return secrets.compare_digest(request.headers.get("x-ian-token", ""), TOKEN)
+
+
+def api(handler):
+    async def wrapped(request: Request) -> Response:
+        if not _authorized(request):
+            return JSONResponse({"error": {"code": "forbidden"}}, status_code=403)
+        try:
+            return JSONResponse(await handler(request))
+        except IanError as exc:
+            return _err(exc)
+    return wrapped
+
+
+# ---- handlers ------------------------------------------------------------------------
+
+
+async def index(_: Request) -> HTMLResponse:
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    return HTMLResponse(html.replace("__IAN_TOKEN__", TOKEN))
+
+
+@api
+async def state(_: Request) -> dict[str, Any]:
+    svc = service()
+    logged = {p for p, _ in svc.vault.accounts()}
+    return {
+        "providers": [{"id": i.id, "name": i.name, "logged_in": i.id in logged,
+                       "capabilities": {c.capability.value: c.status.value
+                                        for c in i.capabilities}}
+                      for i in svc.providers()],
+        "workspaces": [asdict(w) for w in tasks().workspaces()],
+    }
+
+
+@api
+async def create_workspace(request: Request) -> dict[str, Any]:
+    body = await _body(request)
+    return asdict(tasks().create_workspace(str(body.get("name", "")),
+                                           str(body.get("description", ""))))
+
+
+@api
+async def workspace_tasks(request: Request) -> dict[str, Any]:
+    ws_id = request.path_params["ws_id"]
+    return {"tasks": [{"id": t.id, "title": t.title, "status": t.status,
+                       "updated_at": t.updated_at,
+                       "providers": [a.provider for a in t.assignments]}
+                      for t in tasks().repo.tasks(ws_id)]}
+
+
+@api
+async def create_task(request: Request) -> dict[str, Any]:
+    body = await _body(request)
+    specs = [AssignmentSpec(provider=str(a.get("provider", "")),
+                            approach=str(a.get("approach") or "General"),
+                            model=a.get("model") or None, reasoning=a.get("reasoning") or None,
+                            tools=tuple(a.get("tools") or ()))
+             for a in body.get("assignments") or [] if isinstance(a, dict)]
+    task = tasks().create_task(str(body.get("workspace_id", "")), str(body.get("title", "")),
+                               str(body.get("brief", "")), specs,
+                               tuple(body.get("context_from") or ()))
+    if body.get("run", True):
+        task = tasks().run(task.id, origin="ui")
+    return task_view(task)
+
+
+@api
+async def get_task(request: Request) -> dict[str, Any]:
+    return task_view(tasks().get(request.path_params["task_id"]), with_trace=True)
+
+
+@api
+async def run_task(request: Request) -> dict[str, Any]:
+    return task_view(tasks().run(request.path_params["task_id"], origin="ui"))
+
+
+@api
+async def continue_assignment(request: Request) -> dict[str, Any]:
+    body = await _body(request)
+    return task_view(tasks().continue_assignment(
+        request.path_params["task_id"], request.path_params["asg_id"],
+        str(body.get("prompt", "")), origin="ui"))
+
+
+@api
+async def review(request: Request) -> dict[str, Any]:
+    return task_view(tasks().cross_review(request.path_params["task_id"], origin="ui"))
+
+
+@api
+async def synthesize(request: Request) -> dict[str, Any]:
+    body = await _body(request)
+    return task_view(tasks().synthesize(request.path_params["task_id"],
+                                        str(body.get("provider", "")), origin="ui"))
+
+
+@api
+async def search_context(request: Request) -> dict[str, Any]:
+    q = request.query_params.get("q", "").strip()
+    if not q:
+        return {"results": []}
+    ctx = context()
+    pids = ctx.history_providers()
+    await ctx.ensure_fresh(pids)
+    return {"results": [asdict(h) for h in ctx.search(q, pids, max_chars=2500)]}
+
+
+@api
+async def catalog(request: Request) -> dict[str, Any]:
+    c = await service().catalog(request.path_params["provider"])
+    return asdict(c)
+
+
+async def artifact(request: Request) -> Response:
+    if not _authorized(request) and request.query_params.get("t") != TOKEN:
+        return Response(status_code=403)
+    root = paths.artifacts_dir().resolve()
+    target = Path(request.query_params.get("path", "")).resolve()
+    if root not in target.parents or not target.is_file():  # no path traversal
+        return Response(status_code=404)
+    return FileResponse(target)
+
+
+def create_app() -> Starlette:
+    return Starlette(routes=[
+        Route("/", index),
+        Route("/api/state", state),
+        Route("/api/workspaces", create_workspace, methods=["POST"]),
+        Route("/api/workspaces/{ws_id}/tasks", workspace_tasks),
+        Route("/api/tasks", create_task, methods=["POST"]),
+        Route("/api/tasks/{task_id}", get_task),
+        Route("/api/tasks/{task_id}/run", run_task, methods=["POST"]),
+        Route("/api/tasks/{task_id}/assignments/{asg_id}/continue", continue_assignment,
+              methods=["POST"]),
+        Route("/api/tasks/{task_id}/review", review, methods=["POST"]),
+        Route("/api/tasks/{task_id}/synthesize", synthesize, methods=["POST"]),
+        Route("/api/context", search_context),
+        Route("/api/catalog/{provider}", catalog),
+        Route("/artifact", artifact),
+        Mount("/static", app=StaticFiles(directory=STATIC), name="static"),
+    ])
+
+
+def serve(host: str = "127.0.0.1", port: int = 8765, open_browser: bool = True) -> None:
+    import threading
+    import webbrowser
+
+    import uvicorn
+
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        raise SystemExit("IAN's UI only binds to loopback.")
+    url = f"http://{host}:{port}/"
+    if open_browser:
+        threading.Timer(1.2, lambda: webbrowser.open(url)).start()
+    print(f"IAN UI on {url}  (Ctrl+C to stop)")
+    uvicorn.run(create_app(), host=host, port=port, log_level="warning")

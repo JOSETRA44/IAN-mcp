@@ -249,6 +249,30 @@ def jobs(job_id: Annotated[str | None, typer.Argument()] = None) -> None:
 
 
 @app.command()
+def ui(port: int = 8765, no_browser: Annotated[bool, typer.Option("--no-browser")] = False
+       ) -> None:
+    """Open the web workspace (tasks across several AIs). Local only (127.0.0.1)."""
+    from ian.interfaces.web.app import serve
+
+    serve(port=port, open_browser=not no_browser)
+
+
+@app.command()
+def tasks(workspace: Annotated[str | None, typer.Argument()] = None) -> None:
+    """Workspaces, or the tasks of one workspace (same data as the web UI and MCP)."""
+    from ian.container import tasks as task_service
+
+    ts = task_service()
+    if not workspace:
+        for w in ts.workspaces():
+            typer.echo(f"{w.id}  {w.name}")
+        return
+    for t in ts.repo.tasks(workspace):
+        providers = ", ".join(f"{a.provider}:{a.status}" for a in t.assignments)
+        typer.echo(f"{t.id}  {t.status:8} {t.title[:50]:50} {providers}")
+
+
+@app.command()
 def mcp() -> None:
     """Run the MCP server on stdio (what agents launch)."""
     from ian.interfaces.mcp_server import run

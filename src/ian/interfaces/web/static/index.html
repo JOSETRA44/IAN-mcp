@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="ian-token" content="__IAN_TOKEN__" />
+  <title>IAN — Workspaces</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&family=Raleway:wght@500;600&family=Space+Grotesk:wght@700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/app.css" />
+</head>
+<body>
+  <div id="ambient"></div>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand"><span class="wordmark">IAN</span><span class="dot"></span></div>
+      <div class="side-scroll">
+        <div class="side-section">
+          <div class="side-head">
+            <span class="mono-label">Workspaces</span>
+            <button class="icon-btn" id="new-ws" title="Nuevo workspace" aria-label="Nuevo workspace">+</button>
+          </div>
+          <div id="ws-list"></div>
+        </div>
+        <div class="side-section">
+          <div class="side-head">
+            <span class="mono-label">Tareas</span>
+            <button class="icon-btn" id="new-task" title="Nueva tarea" aria-label="Nueva tarea">+</button>
+          </div>
+          <div id="task-list"></div>
+        </div>
+      </div>
+      <div class="providers" id="providers"></div>
+    </aside>
+    <main class="main"><div class="page" id="view"></div></main>
+  </div>
+  <div class="toast" id="toast" role="status"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
