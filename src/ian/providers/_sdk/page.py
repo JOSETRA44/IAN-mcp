@@ -80,6 +80,22 @@ class Page:
         await self.cdp("DOM.setFileInputFiles", {"nodeId": node["nodeId"],
                                                  "files": [str(f.resolve()) for f in files]})
 
+    async def center_of(self, element_js: str) -> tuple[float, float] | None:
+        """Viewport centre of the element `element_js` evaluates to (None if absent)."""
+        xy = await self.eval("(()=>{const e=" + element_js + ";if(!e)return null;"
+                             "const r=e.getBoundingClientRect();"
+                             "return [r.x+r.width/2,r.y+r.height/2]})()")
+        return (xy[0], xy[1]) if xy else None
+
+    async def click_at(self, xy: tuple[float, float]) -> None:
+        """A real (trusted) pointer click — menus built on pointer events ignore
+        synthetic element.click()."""
+        x, y = xy
+        await self.cdp("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y})
+        for kind in ("mousePressed", "mouseReleased"):
+            await self.cdp("Input.dispatchMouseEvent", {"type": kind, "x": x, "y": y,
+                                                        "button": "left", "clickCount": 1})
+
     async def press_enter(self) -> None:
         for kind in ("keyDown", "keyUp"):
             await self.cdp("Input.dispatchKeyEvent", {"type": kind, "key": "Enter",

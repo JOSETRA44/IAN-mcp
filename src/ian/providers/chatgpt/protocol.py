@@ -9,6 +9,7 @@ Shape (observed 2026-11-05): {"mapping": {node_id: {"id", "parent", "children",
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -24,6 +25,9 @@ class Turn:
     image_file_ids: list[str] = field(default_factory=list)
     complete: bool = False
     status: str | None = None
+    model_slug: str | None = None
+    searched: bool = False  # web search results were attached to the turn
+    tool_names: list[str] = field(default_factory=list)
 
 
 def _msg(node: dict[str, Any] | None) -> dict[str, Any]:
@@ -93,7 +97,15 @@ def turn_after(conv: dict[str, Any], prompt: str, known_user_ids: set[str]) -> T
                         out.image_file_ids.append(ptr[len(scheme):])
         if is_final_reply(m) and text_of(m).strip():
             texts.append(text_of(m))
-    out.text = "\n\n".join(texts)
+        meta = m.get("metadata") or {}
+        if meta.get("search_result_groups") or meta.get("search_queries"):
+            out.searched = True
+        name = (m.get("author") or {}).get("name") or m.get("recipient")
+        if name and name not in ("all", "assistant") and name not in out.tool_names:
+            out.tool_names.append(name)
+        if _role(m) == "assistant" and meta.get("model_slug"):
+            out.model_slug = meta["model_slug"]
+    out.text = clean_text("\n\n".join(texts))
     leaf = chain[-1] if chain else {}
     out.status = leaf.get("status")
     out.complete = (len(chain) > start + 1 and is_final_reply(leaf)
@@ -143,3 +155,17 @@ def parse_gizmos(items: list[Any], kind: str) -> list[NamedItem]:
         if (hit := find_gizmo(it)):
             out.append(NamedItem(id=hit[0], name=hit[1], kind=kind))
     return out
+
+
+_CONV_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+_CITE = re.compile(r"\s*<Cite\b[^>]*/>|\ue200[^\ue201]*\ue201")
+
+
+def looks_like_conversation_id(value: str) -> bool:
+    """Real server ids are UUIDs; the URL briefly holds `local-chatgpt:…` placeholders."""
+    return bool(_CONV_ID.match(value))
+
+
+def clean_text(text: str) -> str:
+    """Drop inline citation markers (`<Cite ref=…/>`, private-use delimited refs)."""
+    return _CITE.sub("", text).strip()

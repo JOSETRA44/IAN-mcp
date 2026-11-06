@@ -18,7 +18,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from ian.domain.errors import NeedsUser, ProtocolDrift, UpstreamError
+from ian.domain.errors import CapabilityUnsupported, NeedsUser, ProtocolDrift, UpstreamError
 from ian.domain.models import (
     Artifact,
     AskRequest,
@@ -58,6 +58,12 @@ INFO = ProviderInfo(
         CapabilitySpec(Capability.CONVERSATION, _V, _SEND, "2026-11-05"),
         CapabilitySpec(Capability.IMAGE_GENERATION, _V, _SEND, "2026-11-05",
                        notes="images downloaded over HTTP"),
+        CapabilitySpec(Capability.MODEL_SELECTION, _V, _SEND, "2026-11-05",
+                       notes="?model=<slug>; reasoning via the catalog's model variants"),
+        CapabilitySpec(Capability.WEB_SEARCH, CapabilityStatus.EXPERIMENTAL, _SEND,
+                       notes="composer tools menu"),
+        CapabilitySpec(Capability.DEEP_RESEARCH, CapabilityStatus.EXPERIMENTAL, _SEND,
+                       notes="composer tools menu; long-running: use ian_job"),
         CapabilitySpec(Capability.FILES, _V, _SEND, "2026-11-05",
                        notes="attached through the site's UI (image input verified)"),
     ),
@@ -66,10 +72,21 @@ INFO = ProviderInfo(
 HEADERS = {"Origin": BASE, "Referer": f"{BASE}/", "Accept": "application/json"}
 REGISTER_TIMEOUT_S = 45
 ANSWER_TIMEOUT_S = 300
+DEEP_RESEARCH_TIMEOUT_S = 45 * 60
+
+
+# Composer "+" menu entries (labels in the UI languages seen; matched as visible text).
+TOOL_LABELS = {
+    "web_search": ("Busca en la web", "Buscar en la web", "Search the web", "Web search"),
+    "deep_research": ("Investigación profunda", "Deep research"),
+    "image_generation": ("Crea una imagen", "Crear imagen", "Create image", "Create an image"),
+}
+PLUS_BUTTON = ("Agregar archivos y más", "Add files and more", "Add photos and files")
 
 
 class ChatGPTAdapter:
     info = INFO
+    ACCEPTS = frozenset({"model", "tools", "assistant", "project"})
 
     def _http(self, creds: Credentials) -> WebSession:
         return WebSession(creds, INFO.name, (HOST,), headers=HEADERS)
@@ -138,9 +155,11 @@ class ChatGPTAdapter:
                                                offset=0, limit=5, order="updated")
                 before = {it["id"]: it.get("update_time") for it in listing.get("items", [])}
 
-            url = f"{BASE}/c/{conv_id}" if conv_id else f"{BASE}/"
+            url = self._start_url(request, conv_id)
             async with ephemeral_page(INFO.id, creds.account, url, HOST) as page:
                 await self._wait_ready(page, hydrate_snippet)
+                for tool in request.tools:
+                    await self._select_tool(page, tool)
                 if files:
                     await page.attach_files(FILE_INPUT, files)
                     await asyncio.sleep(3 + 2 * len(files))  # let the site upload them
@@ -148,16 +167,81 @@ class ChatGPTAdapter:
                 await asyncio.sleep(0.4)
                 await page.press_enter()
                 conv_id = await self._wait_registered(s, auth, request.prompt, conv_id,
-                                                      known, before)
+                                                      known, before, page)
             # Browser closed: generation continues server-side; read the answer over HTTP.
-            turn = await self._wait_answer(s, auth, conv_id, request.prompt, known)
+            timeout = DEEP_RESEARCH_TIMEOUT_S if "deep_research" in request.tools \
+                else ANSWER_TIMEOUT_S
+            turn = await self._wait_answer(s, auth, conv_id, request.prompt, known, timeout)
+            conv_json = await self._get_json(s, f"/backend-api/conversation/{conv_id}", auth)
             artifacts = await self._download_images(s, auth, conv_id, turn.image_file_ids)
         if not turn.text and not artifacts:
             raise ProtocolDrift("ChatGPT finished but no text or image was found.",
                                 provider=INFO.id, hint="The conversation format may have changed.")
         result = AskResult(provider=INFO.id, text=turn.text, conversation_id=f"chatgpt:{conv_id}",
-                           url=f"{BASE}/c/{conv_id}", artifacts=artifacts, rung=Rung.PAGE)
+                           url=f"{BASE}/c/{conv_id}", artifacts=artifacts, rung=Rung.PAGE,
+                           model=turn.model_slug,
+                           applied=self._applied(request, turn, conv_json, artifacts))
         return result, {"conv": conv_id}
+
+    # ---- options -------------------------------------------------------------------
+
+    @staticmethod
+    def _start_url(request: AskRequest, conv_id: str | None) -> str:
+        """Verified: the client reads ?model=<slug>. GPTs live at /g/<gizmo_id>, projects
+        at /g/<project_id>/project; existing threads at /c/<id>."""
+        if conv_id:
+            path = f"/c/{conv_id}"
+        elif request.project:
+            path = f"/g/{request.project}/project"
+        elif request.assistant:
+            path = f"/g/{request.assistant}"
+        else:
+            path = "/"
+        return f"{BASE}{path}" + (f"?model={request.model}" if request.model else "")
+
+    async def _select_tool(self, page: Page, tool: str) -> None:
+        labels = TOOL_LABELS.get(tool)
+        if not labels:
+            raise CapabilityUnsupported(f"ChatGPT tool {tool!r} is not wired in IAN.",
+                                        hint=f"Supported: {', '.join(TOOL_LABELS)}.",
+                                        provider=INFO.id)
+        plus = await page.center_of(
+            "[...document.querySelectorAll('button')].find(b=>" + json.dumps(list(PLUS_BUTTON))
+            + ".includes(b.getAttribute('aria-label')))")
+        if not plus:
+            raise UpstreamError("ChatGPT tools menu button not found.", provider=INFO.id)
+        await page.click_at(plus)
+        await asyncio.sleep(1.2)
+        item = await page.center_of(
+            "[...document.querySelectorAll('div,button,a,span')].filter(e=>e.offsetParent)"
+            ".find(e=>" + json.dumps(list(labels))
+            + ".some(l=>(e.innerText||'').trim().startsWith(l)) && e.children.length<6)")
+        if not item:
+            raise UpstreamError(f"ChatGPT menu entry for {tool} not found "
+                                "(account may lack it, or the UI changed).", provider=INFO.id)
+        await page.click_at(item)
+        await asyncio.sleep(1.0)
+
+    @staticmethod
+    def _applied(request: AskRequest, turn: p.Turn, conv_json: dict[str, Any],
+                 artifacts: list[Artifact]) -> dict[str, object]:
+        """Only what ChatGPT's own conversation record shows."""
+        applied: dict[str, object] = {}
+        if turn.model_slug:
+            applied["model"] = turn.model_slug
+        if "web_search" in request.tools:
+            applied["web_search"] = turn.searched
+        if "deep_research" in request.tools:
+            applied["deep_research"] = turn.model_slug == "research" or any(
+                "research" in n for n in turn.tool_names)
+        if "image_generation" in request.tools:
+            applied["images"] = len(artifacts)
+        gizmo = conv_json.get("gizmo_id")
+        if request.assistant or request.project:
+            applied["gizmo_id"] = gizmo
+        if turn.tool_names:
+            applied["tool_calls"] = turn.tool_names
+        return applied
 
     # ---- steps ---------------------------------------------------------------------
 
@@ -177,26 +261,39 @@ class ChatGPTAdapter:
 
     async def _wait_registered(self, s: WebSession, auth: dict[str, str], prompt: str,
                                conv_id: str | None, known: set[str],
-                               before: dict[str, Any]) -> str:
+                               before: dict[str, Any], page: Page) -> str:
+        """A send counts only when ChatGPT's own record contains our prompt. Candidates:
+        the known thread, the page URL once it holds a real id (GPT/project chats are not
+        in the general list), and recently updated items of the general list."""
         deadline = time.monotonic() + REGISTER_TIMEOUT_S
         while time.monotonic() < deadline:
             await asyncio.sleep(1.2)
-            candidates = [conv_id] if conv_id else [
-                it["id"] for it in (await self._get_json(
-                    s, "/backend-api/conversations", auth, offset=0, limit=5,
-                    order="updated")).get("items", [])
-                if before.get(it["id"]) != it.get("update_time")]
+            candidates: list[str] = [conv_id] if conv_id else []
+            path = await page.eval("location.pathname") or ""
+            if "/c/" in path:
+                from_url = path.rsplit("/c/", 1)[1].split("/")[0]
+                if p.looks_like_conversation_id(from_url) and from_url not in candidates:
+                    candidates.append(from_url)
+            if not conv_id:
+                candidates += [
+                    it["id"] for it in (await self._get_json(
+                        s, "/backend-api/conversations", auth, offset=0, limit=5,
+                        order="updated")).get("items", [])
+                    if before.get(it["id"]) != it.get("update_time")
+                    and it["id"] not in candidates]
             for cid in candidates:
-                conv = await self._get_json(s, f"/backend-api/conversation/{cid}", auth)
-                if p.turn_after(conv, prompt, known).user_id:
+                r = await s.request("GET", f"{BASE}/backend-api/conversation/{cid}",
+                                    headers=auth)
+                if r.status_code == 200 and p.turn_after(r.json(), prompt, known).user_id:
                     return cid
         raise UpstreamError("ChatGPT did not register the message.", provider=INFO.id,
                             hint="Nothing was retried (a blind retry could duplicate the "
                                  "prompt). Try again; check chatgpt.com if it persists.")
 
     async def _wait_answer(self, s: WebSession, auth: dict[str, str], conv_id: str,
-                           prompt: str, known: set[str]) -> p.Turn:
-        deadline = time.monotonic() + ANSWER_TIMEOUT_S
+                           prompt: str, known: set[str],
+                           timeout: float = ANSWER_TIMEOUT_S) -> p.Turn:
+        deadline = time.monotonic() + timeout
         turn = p.Turn()
         while time.monotonic() < deadline:
             conv = await self._get_json(s, f"/backend-api/conversation/{conv_id}", auth)
@@ -204,7 +301,7 @@ class ChatGPTAdapter:
             if turn.complete:
                 return turn
             await asyncio.sleep(1.5)
-        raise UpstreamError(f"ChatGPT did not finish within {ANSWER_TIMEOUT_S}s "
+        raise UpstreamError(f"ChatGPT did not finish within {timeout:.0f}s "
                             f"(last status: {turn.status}).", provider=INFO.id,
                             hint=f"The answer may still appear at {BASE}/c/{conv_id}.")
 
