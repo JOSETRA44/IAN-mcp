@@ -63,7 +63,16 @@ def task_worker() -> TaskService:
 
 @cache
 def jobs() -> JobRunner:
-    return JobRunner(SqliteJobStore(paths.db_path()), service().ask)
+    from ian.infrastructure.process import spawn_worker
+
+    inprocess = os.environ.get("IAN_TASKS_INPROCESS") == "1"
+    return JobRunner(SqliteJobStore(paths.db_path()), service().ask,
+                     spawner=None if inprocess else spawn_worker, orders=workspace_repo())
+
+
+@cache
+def job_worker() -> JobRunner:
+    return JobRunner(SqliteJobStore(paths.db_path()), service().ask, orders=workspace_repo())
 
 
 @cache

@@ -322,9 +322,16 @@ def tasks(workspace: Annotated[str | None, typer.Argument()] = None) -> None:
 @app.command(hidden=True)
 def worker(order_ids: list[str]) -> None:
     """Execute stored task work orders (started by the UI/MCP; not for direct use)."""
-    from ian.container import task_worker
+    from ian.container import job_worker, task_worker, workspace_repo
 
-    asyncio.run(task_worker().run_orders(order_ids))
+    orders = workspace_repo().load_orders(order_ids)
+    jobs_ = [o for o in orders if o.get("kind") == "job"]
+    task_ids = [o["id"] for o in orders if o.get("kind") != "job"]
+
+    async def main() -> None:
+        await asyncio.gather(task_worker().run_orders(task_ids), job_worker().run_orders(jobs_))
+
+    asyncio.run(main())
 
 
 @app.command()
