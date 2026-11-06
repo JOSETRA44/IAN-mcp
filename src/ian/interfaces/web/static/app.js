@@ -286,13 +286,22 @@ function showComposer() {
   $("#t-run").onclick = runDraft;
   $("#t-brief").focus();
 }
+// First run: what to do, in order, with the real state of each step.
 function welcome() {
-  return `<div class="page-head"><div><span class="mono-label">Bienvenido</span><h1>Workspaces de colaboración entre IA</h1></div></div>
+  const real = S.providers.filter(p => p.id !== "fake");
+  const logged = real.filter(p => p.logged_in);
+  const step = (done, title, body) => `<div class="onb-step ${done ? "done" : ""}">
+    <span class="onb-mark">${done ? "✓" : ""}</span><div class="grow"><strong>${title}</strong><div class="subtle">${body}</div></div></div>`;
+  return `<div class="page-head"><div><span class="mono-label">Primeros pasos</span><h1>Pon a trabajar a varias IA juntas</h1></div></div>
     <div class="card"><div class="card-inner stack">
-      <p class="body-copy">Crea un workspace para agrupar tareas. Cada tarea se envía a varias IA con enfoques distintos;
-      puedes supervisarlas, comparar resultados, marcar la mejor, pedir una revisión cruzada o una síntesis, y continuar el trabajo más tarde —
-      también desde agentes CLI vía MCP.</p>
-      <div><button class="btn primary" id="start">Crear workspace</button></div></div></div>`;
+      <p class="body-copy" style="margin:0">IAN usa tus cuentas web de ChatGPT, Gemini y Claude.ai, sin claves de API. Cada tarea se envía a varias IA con enfoques distintos;
+      comparas resultados, marcas la mejor y continúas el trabajo — aquí o desde tu agente CLI.</p>
+      ${step(logged.length > 0, "1 · Inicia sesión en al menos una IA",
+        logged.length ? `Con sesión: ${logged.map(p => esc(p.name)).join(", ")}.`
+          : `En una terminal: <code class="copy" data-copy="ian login gemini">ian login gemini</code> (o <code>chatgpt</code>, <code>claude</code>). Se abre una ventana una sola vez.`)}
+      ${step(false, "2 · Crea un workspace", "Agrupa las tareas de un proyecto. <button class=\"btn primary small\" id=\"start\" style=\"margin-left:8px\">Crear workspace</button>")}
+      ${step(false, "3 · Conecta tu agente (opcional)", `Claude Code: <code class="copy" data-copy="ian install claude">ian install claude</code> · Codex: <code class="copy" data-copy="ian install codex">ian install codex</code>. El agente verá las mismas tareas.`)}
+    </div></div>`;
 }
 function capsOf(pid) { return (S.providers.find(p => p.id === pid) || {}).capabilities || {}; }
 const catalogs = {};
@@ -421,7 +430,7 @@ function renderTask() {
   const preferred = t.assignments.find(a => a.verdict === "preferred");
   view.innerHTML = `
     <div class="page-head"><div>
-      <span class="mono-label">Tarea · ${esc(t.id)}${t.archived ? " · archivada" : ""}</span><h1>${esc(t.title)}</h1></div>
+      <span class="mono-label">Tarea · ${esc(t.id)}${t.archived ? " · archivada" : ""}</span><h1 class="${t.title.length > 48 ? "long" : ""}">${esc(t.title)}</h1></div>
       <div class="row"><span class="pill ${t.status === "running" ? "blue" : ""}"><span class="dot ${t.status}"></span>${esc(st(t.status))}${running ? ` · ${running}/${t.assignments.length}` : ""}</span>
         <span class="pill" title="${new Date(t.created_at * 1000).toLocaleString()}">${t.assignments.length} IA · creada hace ${ago(t.created_at)}</span>
         <div class="menu"><button class="icon-btn" id="more" aria-haspopup="true" aria-label="Más acciones">⋯</button>
@@ -429,6 +438,7 @@ function renderTask() {
             <button data-act="dup">Duplicar como borrador</button>
             <button data-act="archive">${t.archived ? "Restaurar" : "Archivar"}</button>
             <button data-act="delete" class="danger-text">Eliminar…</button></div></div></div></div>
+    ${t.archived ? `<div class="notice row" style="justify-content:space-between">Esta tarea está archivada: no aparece en la lista de activas. <button class="btn small" id="unarchive">Restaurar</button></div>` : ""}
     <div class="stack">
       <div class="card"><div class="card-inner">
         <details><summary class="mono-label" style="cursor:pointer">Brief${t.context_from.length ? ` · ${t.context_from.length} contexto(s)` : ""}</summary>
@@ -530,6 +540,8 @@ function bindTask() {
     prefs.layout = b.dataset.layout; try { localStorage.setItem("ian.layout", prefs.layout); } catch { /* optional */ }
     renderTask();
   });
+  const ua = $("#unarchive");
+  if (ua) ua.onclick = () => act(() => api(`/api/tasks/${t.id}/archive`, { method: "POST", body: { archived: false } }), "Tarea restaurada");
   const pop = $("#more-pop");
   $("#more").onclick = () => { pop.hidden = !pop.hidden; };
   pop.querySelector('[data-act="dup"]').onclick = () => {
