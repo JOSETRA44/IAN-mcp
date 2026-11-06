@@ -144,3 +144,23 @@ async def test_debate_is_anonymised_and_neutral(setup):
 @dataclass
 class _Unused:
     pass
+
+
+async def test_one_shared_word_is_noise_not_a_hit(setup):
+    _, ctx, a, _ = setup
+    a.remote = {"1": ("MCP", 100.0, _msgs("clientes que soportan el protocolo MCP en 2026",
+                                          "Claude Code, Codex, OpenCode")),
+                "2": ("probe", 100.0, _msgs("model only probe", "OK"))}
+    await ctx.sync("hist")
+    ids = [h.conversation_id for h in ctx.search("Model Context Protocol MCP clientes")]
+    assert ids == ["hist:1"]
+
+
+async def test_turns_made_through_ian_are_captured_for_any_provider(setup):
+    from ian.domain.models import AskRequest
+
+    svc, ctx, _, _ = setup
+    svc.on_answer.append(ctx.record)  # what the container wires
+    await svc.ask(AskRequest("other", "¿Qué base de datos elegimos para el inventario?"))
+    hits = ctx.search("base de datos inventario")
+    assert hits and hits[0].provider == "other" and hits[0].origin == "ian"

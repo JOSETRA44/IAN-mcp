@@ -13,7 +13,9 @@ Design rules (docs/research/2026-11-06-context-layer.md):
 
 from __future__ import annotations
 
+import re
 import time
+import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -21,7 +23,7 @@ from typing import Protocol
 
 from ian.application.ports import HistoryAdapter
 from ian.domain.errors import CapabilityUnsupported, ConversationNotFound, IanError
-from ian.domain.models import RemoteConversation, TranscriptMessage
+from ian.domain.models import AskRequest, AskResult, RemoteConversation, TranscriptMessage
 
 AUTO_SYNC_AFTER_S = 15 * 60
 SNIPPET_CHARS = 320
@@ -30,6 +32,7 @@ SNIPPET_CHARS = 320
 class ContextIndex(Protocol):
     def known(self, provider: str) -> dict[str, float]: ...
     def store(self, conv: RemoteConversation, messages: list[TranscriptMessage]) -> int: ...
+    def append(self, conv: RemoteConversation, messages: list[TranscriptMessage]) -> None: ...
     def mark_synced(self, provider: str) -> None: ...
     def last_sync(self, provider: str) -> float: ...
     def search(self, query: str, providers: list[str] | None = None,
@@ -56,6 +59,29 @@ class ContextHit:
     updated: str
     origin: str  # "ian" (created through IAN) | "user"
     snippets: list[dict[str, str]] = field(default_factory=list)
+
+
+def _fold(text: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKD", text.lower())
+                   if not unicodedata.combining(c))
+
+
+_STOP = frozenset({
+    "de", "la", "el", "los", "las", "un", "una", "y", "o", "en", "que", "es", "por",
+    "para", "con", "como", "del", "al", "se", "lo", "su", "sus", "cual", "the", "a",
+    "an", "of", "to", "in", "is", "and", "or", "for", "on", "with", "what", "which", "how",
+    "are", "be", "this", "that", "it", "as", "at", "from"
+})
+
+
+def query_terms(query: str) -> list[str]:
+    return list(dict.fromkeys(w for w in re.findall(r"\w{2,}", _fold(query))
+                              if w not in _STOP))
+
+
+def coverage(terms: list[str], text: str) -> float:
+    folded = _fold(text)
+    return sum(1 for t in terms if t in folded) / len(terms) if terms else 1.0
 
 
 def _date(ts: float | None) -> str:
@@ -123,6 +149,18 @@ class ContextService:
                 reports.append(SyncReport(pid, error=f"{exc.code}: {exc.message}"))
         return reports
 
+    def record(self, request: AskRequest, result: AskResult) -> None:
+        """Answer observer: index every turn made through IAN, for every provider (also
+        those whose history cannot be read, e.g. Gemini). Zero extra requests."""
+        provider, _, native = result.conversation_id.partition(":")
+        if not native:
+            return
+        now = time.time()
+        title = " ".join(request.prompt.split())[:80] or "(IAN turn)"
+        self.index.append(RemoteConversation(provider, native, title, now),
+                          [TranscriptMessage("user", request.prompt, now),
+                           TranscriptMessage("assistant", result.text, now)])
+
     # ---- read ------------------------------------------------------------------------
 
     def _origin(self, conversation_id: str) -> str:
@@ -131,10 +169,18 @@ class ContextService:
     def search(self, query: str, providers: list[str] | None = None, *,
                max_conversations: int = 5, snippets_per_conversation: int = 2,
                max_chars: int = 2500) -> list[ContextHit]:
-        passages = self.index.search(query, providers, limit=60)
+        passages = self.index.search(query, providers, limit=80)
         grouped: dict[tuple[str, str], list] = defaultdict(list)
         for ps in passages:
             grouped[(ps.provider, ps.native_id)].append(ps)
+        # Noise control: OR-matching lets a chat in on one common word. Keep conversations
+        # covering enough of the query's distinct terms (all of them for short queries).
+        terms = query_terms(query)
+        if len(terms) >= 2:
+            need = 1.0 if len(terms) <= 2 else 0.5
+            grouped = defaultdict(list, {
+                k: v for k, v in grouped.items()
+                if coverage(terms, " ".join(p.text + " " + p.title for p in v)) >= need})
         now = time.time()
 
         def rank(key: tuple[str, str]) -> float:

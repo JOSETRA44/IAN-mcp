@@ -160,7 +160,14 @@ def _image_urls(cand: Any) -> list[str]:
 # ---- batchexecute RPCs (catalog, quota, gems, ...) -----------------------------------
 
 BATCH_PATH = "/_/BardChatUi/data/batchexecute"
-RPC_USER_STATUS = "otAQ7b"  # body[15] models, [16] tier flags, [17] capability flags
+RPC_USER_STATUS = "otAQ7b"
+# The web client sends these on batchexecute; without them MaZiqc (list chats) is rejected
+# with status [7] (observed 2026-11-06). Knowledge from gemini_webapi.
+BATCH_HEADERS = {
+    "x-goog-ext-525001261-jspb": "[1,null,null,null,null,null,null,null,[4,5,6,8],null,null,"
+                                 "null,null,null,null,null]",
+    "x-goog-ext-73010989-jspb": "[0]",
+}  # body[15] models, [16] tier flags, [17] capability flags
 
 
 def build_batch_form(rpcid: str, payload: str, at_token: str) -> dict[str, str]:

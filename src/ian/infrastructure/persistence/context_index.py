@@ -108,6 +108,25 @@ class SqliteContextIndex:
                        time.time(), len(messages)))
         return len(rows)
 
+    def append(self, conv: RemoteConversation, messages: list[TranscriptMessage]) -> None:
+        """Add turns to a conversation (local capture of IAN's own turns)."""
+        with closing(self._c()) as c, c:
+            row = c.execute("SELECT max(seq) FROM ctx_passages WHERE provider=? AND "
+                            "native_id=?", (conv.provider, conv.native_id)).fetchone()
+            seq = (row[0] + 1) if row and row[0] is not None else 0
+            rows = []
+            for m in messages:
+                for chunk in split_passages(m.text):
+                    rows.append((chunk, conv.title, conv.provider, conv.native_id, m.role,
+                                 seq, m.created_at))
+                    seq += 1
+            c.executemany("INSERT INTO ctx_passages VALUES (?,?,?,?,?,?,?)", rows)
+            old = c.execute("SELECT title, messages FROM ctx_conversations WHERE provider=? "
+                            "AND native_id=?", (conv.provider, conv.native_id)).fetchone()
+            c.execute("INSERT OR REPLACE INTO ctx_conversations VALUES (?,?,?,?,?,?)",
+                      (conv.provider, conv.native_id, old[0] if old else conv.title,
+                       conv.updated_at, time.time(), (old[1] if old else 0) + len(messages)))
+
     def mark_synced(self, provider: str) -> None:
         with closing(self._c()) as c, c:
             c.execute("INSERT OR REPLACE INTO ctx_sync VALUES (?,?)", (provider, time.time()))

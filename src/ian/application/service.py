@@ -7,8 +7,10 @@ nothing below it, so every interface gets identical behaviour.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -39,6 +41,8 @@ from ian.domain.models import (
     Rung,
 )
 
+log = logging.getLogger(__name__)
+
 
 @dataclass(slots=True)
 class ConsultAnswer:
@@ -54,11 +58,15 @@ class IanService:
         vault: CredentialVault,
         conversations: ConversationRepo,
         minter: SessionMinter | None = None,
+        on_answer: list[Callable[[AskRequest, AskResult], None]] | None = None,
     ):
         self.registry = registry
         self.vault = vault
         self.conversations = conversations
         self.minter = minter
+        # Observers notified after every successful turn (e.g. the context layer's local
+        # capture). Failures in an observer never affect the answer.
+        self.on_answer: list[Callable[[AskRequest, AskResult], None]] = list(on_answer or [])
         # One in-flight turn per account: web sessions are single-user, and parallel
         # turns on one account starve each other (gemini-web-api devlog, media lock).
         self._locks: defaultdict[tuple[str, str], asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -135,6 +143,11 @@ class IanService:
             result, state = await self._with_recovery(adapter, request, creds, conversation)
 
         self._remember(info, request, result, state, conversation)
+        for observer in self.on_answer:
+            try:
+                observer(request, result)
+            except Exception:  # never let bookkeeping break an answer
+                log.warning("answer observer failed", exc_info=True)
         return result
 
     async def consult(self, providers: list[str], prompt: str) -> list[ConsultAnswer]:

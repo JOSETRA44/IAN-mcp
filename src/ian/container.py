@@ -20,7 +20,9 @@ from ian.infrastructure.security.vault import EncryptedFileVault
 
 @cache
 def context() -> ContextService:
-    return ContextService(service(), SqliteContextIndex(paths.db_path()))
+    ctx = ContextService(service(), SqliteContextIndex(paths.db_path()))
+    service().on_answer.append(ctx.record)  # local capture of every IAN turn
+    return ctx
 
 
 @cache
