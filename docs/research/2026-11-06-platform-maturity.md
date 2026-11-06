@@ -311,3 +311,20 @@ forced.
 | opinion, not requested (n = 5) | none (agent rightly did not consult) | ≈ 0 | 0 calls |
 | opinion, requested (n = 3) | **12/12 vs 2/12** | +8 s | – |
 | real image (n = 7) | blocked by ChatGPT 429 / Gemini refusals; discovery fixed (0/5 → 7/7 attempts) | – | – |
+
+## 11. Account protection: circuit breaker (2026-11-06)
+
+Evidence: once ChatGPT started answering 429, the conversation list recovered (200) but
+the per-conversation read right after each send kept failing; in the image runs agents
+retried ChatGPT twice per run. Every such send may still run on the service (an image made
+in the user's account that IAN cannot read back) and prolongs the limit.
+
+Change: after a typed `quota_exhausted` for a provider, `IanService` refuses new sends to
+it for 10 minutes and answers immediately with `quota_exhausted` ("IAN did not send"),
+reset hint and the advice to use another provider; `fresh=true` overrides. Cached answers
+are still served. The refusal is not logged as a turn (nothing was sent), so metrics keep
+counting only real traffic. Applies to every path (ask, consult, deliberation, tasks).
+
+Results added since §10: **opinion-explicit n = 5: IAN 5/5, rubric 20/20 vs 2/20.**
+Image generation stays unmeasured: ChatGPT kept rate-limiting reads after sends all
+afternoon and Gemini declined; measuring it requires a clear account, not more attempts.

@@ -137,3 +137,25 @@ async def test_turn_log_keeps_canonical_tools_and_error_message(tmp_path, vault)
     assert ok.tools_used == "image_generation"
     assert failed.error_code == "upstream_error"
     assert failed.error_message == "ChatGPT did not register the message."
+
+
+async def test_circuit_breaker_stops_sends_after_a_rate_limit(tmp_path, vault):
+    from ian.domain.errors import QuotaExhausted
+
+    svc, fake, repo = _svc(tmp_path, vault)
+    real_ask = fake.ask
+
+    async def limited(request, creds, conversation):
+        raise QuotaExhausted("HTTP 429", provider="fake")
+    fake.ask = limited
+    with pytest.raises(QuotaExhausted):
+        await svc.ask(AskRequest("fake", "uno", fresh=True))
+    fake.ask = real_ask
+    calls = fake.calls
+    with pytest.raises(QuotaExhausted) as err:
+        await svc.ask(AskRequest("fake", "dos"))
+    assert "did not send" in err.value.message and fake.calls == calls  # nothing sent
+    assert len(repo.turns_since(0)) == 1  # the refusal is not a turn
+    r = await svc.ask(AskRequest("fake", "tres", fresh=True))  # explicit override
+    assert r.text.startswith("echo")
+    await svc.ask(AskRequest("fake", "cuatro"))  # last turn ok again: circuit closed

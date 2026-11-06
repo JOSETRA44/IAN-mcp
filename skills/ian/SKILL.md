@@ -96,7 +96,7 @@ and continuations are never cached.
 
 `not_logged_in` / `needs_user`: ask the user to run the `ian login <provider>` command
 from the hint; you cannot sign in for them. `challenge`: the site wants a human check in
-a normal browser. `quota_exhausted`: try another provider or wait.
+a normal browser. `quota_exhausted`: try another provider or wait — if the message says "IAN did not send", IAN is protecting the account during a cool-down after a rate limit; do not force it with `fresh=true` unless the user asks.
 
 ## Quick reference
 
