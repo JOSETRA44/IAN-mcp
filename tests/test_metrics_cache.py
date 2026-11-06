@@ -159,3 +159,13 @@ async def test_circuit_breaker_stops_sends_after_a_rate_limit(tmp_path, vault):
     r = await svc.ask(AskRequest("fake", "tres", fresh=True))  # explicit override
     assert r.text.startswith("echo")
     await svc.ask(AskRequest("fake", "cuatro"))  # last turn ok again: circuit closed
+
+
+def test_metrics_show_the_protective_pause_and_canonical_tools():
+    rows = [_turn(0, secs=5, tools="images,t2uay3k.sj1i4kz"),
+            _turn(1, status="failed", err="quota_exhausted", secs=50)]
+    m = MetricsService(_Src(rows), clock=lambda: 1100).providers()[0]
+    assert m.tools == {"image_generation": 1}
+    assert m.cooldown_until == 1001 + 50 + 600
+    assert MetricsService(_Src(rows), clock=lambda: 1100).compact()["p"]["paused_for_s"] == 551
+    assert MetricsService(_Src(rows), clock=lambda: 9999).providers()[0].cooldown_until is None

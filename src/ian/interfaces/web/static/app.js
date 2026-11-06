@@ -148,11 +148,13 @@ function renderProviders() {
   $("#providers").innerHTML = S.providers.map(p => {
     const hh = p.health || { health: "unknown" };
     const tip = !p.logged_in ? `sin sesión: ian login ${p.id}`
+      : hh.paused_for_s ? `IAN no envía durante ~${Math.ceil(hh.paused_for_s / 60)} min: el servicio limitó la cuenta`
       : `${HEALTH[hh.health]} · ${hh.turns || 0} turnos en 24 h${hh.p50_s ? ` · p50 ${dur(hh.p50_s)}` : ""}`;
     return `<a class="prov ${p.logged_in ? "" : "off"}" href="#/obs" title="${esc(tip)}">
       ${p.logged_in ? healthDot(hh) : `<span class="dot pending"></span>`}
       <span class="grow">${esc(p.name)}</span>
-      <span class="meta">${!p.logged_in ? "sin sesión" : hh.p50_s ? dur(hh.p50_s) : "–"}</span></a>`;
+      <span class="meta">${!p.logged_in ? "sin sesión" : hh.paused_for_s ? "en pausa"
+        : hh.health === "down" ? "caído" : hh.p50_s ? dur(hh.p50_s) : "–"}</span></a>`;
   }).join("");
   const worst = S.providers.filter(p => p.logged_in).map(p => (p.health || {}).health);
   $("#nav-health").innerHTML = worst.includes("down") ? `<span class="dot h-down"></span>`
@@ -321,7 +323,7 @@ async function modelsOf(pid) {
 }
 function providerOption(p, selected) {
   const hh = p.health || {};
-  const tag = hh.health === "down" ? " · caído" : hh.health === "degraded" ? " · degradado" : hh.p50_s ? ` · ~${dur(hh.p50_s)}` : "";
+  const tag = hh.paused_for_s ? " · en pausa" : hh.health === "down" ? " · caído" : hh.health === "degraded" ? " · degradado" : hh.p50_s ? ` · ~${dur(hh.p50_s)}` : "";
   return `<option value="${p.id}" ${selected ? "selected" : ""}>${esc(p.name)}${tag}</option>`;
 }
 function renderEstimate() {
@@ -620,7 +622,8 @@ async function showObservability() {
           <thead><tr><th>IA / modelo</th><th>Salud</th><th class="num">Turnos</th><th class="num">Éxito</th><th class="num">p50</th><th class="num">p95</th><th class="num">Media</th><th>Errores</th><th>Herramientas</th><th>Último OK</th></tr></thead>
           <tbody>${r.providers.map(p => `
             <tr class="prow"><td><strong>${esc(providerName(p.provider))}</strong></td>
-              <td><span class="health h-${p.health}">${healthDot({ health: p.health })} ${HEALTH[p.health]}</span>${p.consecutive_failures ? ` <span class="subtle-2">${p.consecutive_failures} seguidos</span>` : ""}</td>
+              <td><span class="health h-${p.health}">${healthDot({ health: p.health })} ${HEALTH[p.health]}</span>${p.consecutive_failures ? ` <span class="subtle-2">${p.consecutive_failures} seguidos</span>` : ""}
+                ${p.cooldown_until ? `<div class="pause-note" title="Tras un límite de cuota IAN no envía a este servicio durante 10 min para no alargar la restricción.">⏸ en pausa hasta ${new Date(p.cooldown_until * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</div>` : ""}</td>
               <td class="num">${p.done + p.failed}${p.cached ? ` <span class="subtle-2">+${p.cached}c</span>` : ""}</td>
               <td class="num">${pct(p.success_rate)}</td><td class="num">${dur(p.latency.p50)}</td>
               <td class="num">${p.latency.p95 == null ? `<span class="subtle-2" title="se necesitan ≥ 5 muestras">n<5</span>` : dur(p.latency.p95)}</td>

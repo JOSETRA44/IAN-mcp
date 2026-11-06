@@ -182,3 +182,5 @@ h1.long { font-size: 26px; line-height: 1.15; }
 }
 
 @media (max-width: 900px), (pointer: coarse) { kbd { display: none; } }
+
+.pause-note { font: 10.5px var(--mono); color: var(--warn-text); margin-top: 3px; white-space: nowrap; }

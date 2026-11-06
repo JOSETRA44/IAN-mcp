@@ -34,3 +34,23 @@ def next_recovery(
     if isinstance(error, (SessionStale, NeedsMint)) and can_mint and not already_minted:
         return Recovery.MINT
     return Recovery.RAISE
+
+
+# ---- account protection ------------------------------------------------------------
+
+# Measured 2026-11-06: agents retried a rate-limited ChatGPT twice per run, and every send
+# may still run on the service while prolonging the limit. After a typed rate-limit /
+# quota error, no new sends to that provider for this long.
+RATE_LIMIT_COOLDOWN_S = 10 * 60
+
+
+def cooldown_until(turns: list, provider: str, now: float) -> float | None:
+    """When the provider's protective pause ends, or None. Based only on the last real
+    (sent, finished) turn: a success after the error closes the pause at once."""
+    finished = [t for t in turns if t.provider == provider and not t.cached
+                and t.status in ("done", "failed")]
+    last = max(finished, key=lambda t: t.started_at, default=None)
+    if last is None or last.error_code != "quota_exhausted":
+        return None
+    until = (last.finished_at or last.started_at) + RATE_LIMIT_COOLDOWN_S
+    return until if until > now else None

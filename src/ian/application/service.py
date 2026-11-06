@@ -16,7 +16,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from ian.application.policies import Recovery, next_recovery
+from ian.application.policies import (
+    RATE_LIMIT_COOLDOWN_S,
+    Recovery,
+    cooldown_until,
+    next_recovery,
+)
 from ian.application.ports import (
     AnswerCache,
     CatalogAdapter,
@@ -202,21 +207,17 @@ class IanService:
     # run, and every send may still run on the service (an image generated in the user's
     # account that IAN cannot read back) while prolonging the limit. After a typed
     # rate-limit/quota error, IAN refuses to send to that provider for a cool-down.
-    RATE_LIMIT_COOLDOWN_S = 10 * 60
-
     def _circuit_check(self, provider: str, request: AskRequest) -> None:
         if self.turn_log is None or request.fresh:
             return
         now = time.time()
-        recent = [t for t in self.turn_log.turns_since(now - self.RATE_LIMIT_COOLDOWN_S)
-                  if t.provider == provider]
-        last = max((t for t in recent if t.status in ("done", "failed") and not t.cached),
-                   key=lambda t: t.started_at, default=None)
-        if last is not None and last.error_code == "quota_exhausted":
-            wait_s = int(self.RATE_LIMIT_COOLDOWN_S - (now - (last.finished_at or now)))
+        until = cooldown_until(self.turn_log.turns_since(now - RATE_LIMIT_COOLDOWN_S),
+                               provider, now)
+        if until is not None:
+            wait_s = int(until - now)
             raise QuotaExhausted(
-                f"{provider} was rate-limiting this account {int(now - last.started_at)}s ago; "
-                "IAN did not send (protecting the account).",
+                f"{provider} was rate-limiting this account recently; IAN did not send "
+                "(protecting the account).",
                 reset_hint=f"retry in ~{max(wait_s, 60) // 60} min",
                 hint="Use another provider now (ian_providers shows health), or retry later. "
                      "fresh=true forces a send.", provider=provider)

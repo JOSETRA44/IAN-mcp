@@ -17,9 +17,11 @@ from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field
 from typing import Any, Protocol
 
+from ian.application.policies import cooldown_until
 from ian.domain.models import TurnRecord
 
 P95_MIN_SAMPLES = 5
+CANONICAL_TOOLS = frozenset({"web_search", "deep_research", "image_generation", "files"})
 DOWN_STREAK = 3  # consecutive failures that mean "down"…
 DOWN_RECENT_S = 2 * 3600  # …if the last of them is this recent
 DEGRADED_SUCCESS = 0.8
@@ -73,6 +75,7 @@ class ProviderMetrics:
     last_error: dict[str, Any] | None = None
     consecutive_failures: int = 0
     health: str = "unknown"  # ok | degraded | down | unknown
+    cooldown_until: float | None = None  # IAN refuses sends until then (account protection)
 
 
 def _health(m: ProviderMetrics, now: float) -> str:
@@ -135,7 +138,10 @@ class MetricsService:
                 if t.rung:
                     rungs[t.rung] += 1
                 for tool in (t.tools_used or "").split(","):
-                    if tool:
+                    # canonical names only (rows written before canonicalisation held
+                    # "images" and provider-internal tool ids)
+                    tool = {"images": "image_generation"}.get(tool, tool)
+                    if tool in CANONICAL_TOOLS:
                         tools[tool] += 1
             elif t.status == "failed":
                 m.failed += 1
@@ -158,6 +164,7 @@ class MetricsService:
         m.tools, m.rungs = dict(tools), dict(rungs)
         m.errors, m.purposes = dict(errors), dict(purposes)
         m.health = _health(m, self.clock())
+        m.cooldown_until = cooldown_until(rows, provider, self.clock())
         return m
 
     def recent(self, hours: float = 24, limit: int = 40) -> list[dict[str, Any]]:
@@ -195,5 +202,7 @@ class MetricsService:
                                "success_rate": m.success_rate, "p50_s": m.latency.p50,
                                **({"p95_s": m.latency.p95} if m.latency.p95 else {}),
                                **({"last_error": m.last_error["code"]} if m.last_error and
-                                  m.consecutive_failures else {})}
+                                  m.consecutive_failures else {}),
+                               **({"paused_for_s": int(m.cooldown_until - self.clock())}
+                                  if m.cooldown_until else {})}
         return out
