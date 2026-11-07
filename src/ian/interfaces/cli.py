@@ -384,7 +384,7 @@ def mcp_command() -> list[str]:
     """How an agent should start IAN's MCP server, durably, on this machine.
 
     - run through `uvx` (ephemeral environment in uv's cache): that path disappears, so
-      register `uvx --from ian-mcp ian mcp`;
+      register `uvx ian-mcp`;
     - installed (`pip`, `pipx`, `uv tool`): the `ian` executable on PATH;
     - otherwise this interpreter, as separate arguments.
     """
@@ -392,7 +392,7 @@ def mcp_command() -> list[str]:
     here = sys.executable.replace("\\", "/").lower()
     in_uv_cache = any(m in here for m in ("/.cache/uv/", "/uv/cache/", "/archive-v0/"))
     if in_uv_cache and shutil.which("uvx"):
-        return ["uvx", "--from", "ian-mcp", "ian", "mcp"]
+        return ["uvx", "ian-mcp"]
     if exe:
         return [exe, "mcp"]
     return [sys.executable, "-m", "ian", "mcp"]

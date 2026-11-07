@@ -40,7 +40,7 @@ you lack or self-contained sub-tasks:
 """
 
 mcp = MCPServer(name="ian", title="IAN — web AI sessions", instructions=INSTRUCTIONS,
-                version="0.1.0")
+                version="0.2.0")
 
 
 def _tool_errors[**P, R](fn: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
@@ -392,3 +392,12 @@ async def ian_task(
 
 def run() -> None:
     mcp.run("stdio")
+
+
+def main() -> None:
+    """`ian-mcp` console script: the MCP server on stdio, with the user's config applied.
+    This is what MCP registries and clients run (`uvx ian-mcp`)."""
+    from ian.infrastructure import config
+
+    config.apply()
+    run()

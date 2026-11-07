@@ -1,0 +1,35 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }} · py${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: uv sync
+      - run: uv run ruff check src tests tools
+      - run: uv run pyright
+      - run: uv run pytest -q
+      - name: Build and smoke-test the installed package
+        shell: bash
+        run: |
+          uv build
+          uv venv .smoke -p ${{ matrix.python }}
+          if [ -f .smoke/bin/python ]; then PY=.smoke/bin/python; BIN=.smoke/bin; else PY=.smoke/Scripts/python.exe; BIN=.smoke/Scripts; fi
+          uv pip install -p "$PY" dist/*.whl
+          PATH="$PWD/$BIN:$PATH" "$PY" tools/smoke_installed.py

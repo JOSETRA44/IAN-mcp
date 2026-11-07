@@ -14,7 +14,7 @@ def test_mcp_command_is_durable(monkeypatch):
     assert cli.mcp_command() == ["/home/u/.local/bin/ian", "mcp"]  # pipx / uv tool / pip
     monkeypatch.setattr(sys, "executable",
                         "/home/u/.cache/uv/archive-v0/abc123/bin/python")  # running via uvx
-    assert cli.mcp_command() == ["uvx", "--from", "ian-mcp", "ian", "mcp"]
+    assert cli.mcp_command() == ["uvx", "ian-mcp"]
     win_uvx = r"C:\Users\u\AppData\Local\uv\cache\archive-v0\x\python.exe"
     monkeypatch.setattr(sys, "executable", win_uvx)
     assert cli.mcp_command()[0] == "uvx"

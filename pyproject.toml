@@ -1,6 +1,6 @@
 [project]
 name = "ian-mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "Use your logged-in web AI sessions (Gemini, ChatGPT, Claude.ai, ...) as MCP/CLI tools for terminal agents — HTTP-first, browser only on demand."
 readme = "README.md"
 license = "MIT"
@@ -43,6 +43,7 @@ Changelog = "https://github.com/JOSETRA44/IAN-mcp/blob/main/CHANGELOG.md"
 
 [project.scripts]
 ian = "ian.interfaces.cli:main"
+ian-mcp = "ian.interfaces.mcp_server:main"  # MCP server on stdio (`uvx ian-mcp`)
 
 # Third-party providers register here; IAN discovers them without core changes.
 [project.entry-points."ian.providers"]

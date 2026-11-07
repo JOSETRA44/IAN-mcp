@@ -1,0 +1,23 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.JOSETRA44/ian-mcp",
+  "title": "IAN — web AI sessions",
+  "description": "Use your logged-in ChatGPT, Gemini and Claude.ai web sessions as tools; no API keys.",
+  "version": "0.2.0",
+  "repository": {
+    "url": "https://github.com/JOSETRA44/IAN-mcp",
+    "source": "github"
+  },
+  "websiteUrl": "https://github.com/JOSETRA44/IAN-mcp",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "ian-mcp",
+      "version": "0.2.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

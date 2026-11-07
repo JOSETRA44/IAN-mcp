@@ -1,5 +1,12 @@
 # IAN — web AI sessions as tools for terminal agents
 
+<!-- mcp-name: io.github.JOSETRA44/ian-mcp -->
+
+[![CI](https://github.com/JOSETRA44/IAN-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/JOSETRA44/IAN-mcp/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/ian-mcp)](https://pypi.org/project/ian-mcp/)
+[![Python](https://img.shields.io/pypi/pyversions/ian-mcp)](https://pypi.org/project/ian-mcp/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
 IAN lets Claude Code, Codex, OpenCode, Gemini CLI and any MCP client use **your own
 logged-in web accounts** of Gemini, ChatGPT, Claude.ai and other web AIs as tools —
 no API keys; usage counts against your web plan.
@@ -41,10 +48,31 @@ ChatGPT: a completely normal browser window, session read afterwards). You sign 
 
 `ian providers` prints the live capability matrix.
 
-## Install & use
+## Install
+
+Requires Python 3.12+ (tested on 3.12–3.14, Windows and Linux; macOS in CI) and, for
+signing in, Chrome, Edge, Chromium or Brave.
 
 ```bash
-uv tool install --from . ian-mcp      # or: uv sync && uv run ian ...
+uv tool install ian-mcp        # or: pipx install ian-mcp   ·   pip install ian-mcp
+ian doctor                     # checks this machine and tells you what is missing
+ian login gemini               # one-time per AI (chatgpt, claude): you sign in yourself
+ian install claude             # registers the MCP server in Claude Code (also: codex, gemini, opencode)
+```
+
+Any MCP client can also start the server directly with **`uvx ian-mcp`** (stdio). For
+clients configured with JSON (Claude Desktop, Cursor, VS Code…):
+
+```json
+{ "mcpServers": { "ian": { "command": "uvx", "args": ["ian-mcp"] } } }
+```
+
+From source: `git clone https://github.com/JOSETRA44/IAN-mcp && cd IAN-mcp && uv sync &&
+uv run ian doctor`.
+
+## Use
+
+```bash
 ian login gemini                      # one-time; a dedicated Chrome window opens
 ian catalog chatgpt                   # live models, reasoning, tools, GPTs, projects
 ian ask gemini "Explain DBSC in one sentence" -m "3.1 Pro"
