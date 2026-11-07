@@ -398,11 +398,128 @@ def mcp_command() -> list[str]:
     return [sys.executable, "-m", "ian", "mcp"]
 
 
+config_app = typer.Typer(help="Show or change settings (<IAN_HOME>/config.toml).",
+                         no_args_is_help=True)
+app.add_typer(config_app, name="config")
+
+
+@config_app.command("show")
+def config_show() -> None:
+    """Effective settings and where each comes from (env > file > default)."""
+    from ian.infrastructure import config
+
+    typer.echo(f"file: {config.config_path()}")
+    for s, value, source in config.effective():
+        typer.echo(f"  {s.key:18} {value or '-':32} [{source}]  {s.help}")
+
+
+@config_app.command("set")
+def config_set(key: str, value: str) -> None:
+    """Persist a setting, e.g. `ian config set chrome /usr/bin/chromium`."""
+    from ian.infrastructure import config
+
+    try:
+        config.set_value(key, value)
+    except (KeyError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from None
+    typer.echo(f"saved {key} in {config.config_path()}")
+
+
+@app.command()
+def doctor(live: Annotated[bool, typer.Option(
+        help="Also probe each stored session over the network.")] = False) -> None:
+    """Check this machine: Python, state folder, vault key, browser, MCP SDK, sessions,
+    agent CLIs. Every problem comes with what to do."""
+    import importlib.metadata as md
+    import os
+    import platform
+    import tomllib
+
+    from ian.infrastructure import config, paths
+
+    problems = 0
+
+    def line(ok: bool | None, what: str, detail: str = "", fix: str = "") -> None:
+        nonlocal problems
+        mark = {True: "✓", False: "✗", None: "·"}[ok]
+        typer.secho(f"{mark} {what}" + (f": {detail}" if detail else ""),
+                    fg={True: "green", False: "red", None: None}[ok])
+        if ok is False:
+            problems += 1
+            if fix:
+                typer.secho(f"    → {fix}", fg="yellow")
+
+    line(sys.version_info >= (3, 12), "Python", f"{platform.python_version()} on "
+         f"{platform.system()} {platform.machine()}", "IAN needs Python 3.12+")
+    try:
+        line(True, "IAN", md.version("ian-mcp"))
+    except md.PackageNotFoundError:
+        line(None, "IAN", "running from source")
+    home = paths.home()
+    try:
+        home.mkdir(parents=True, exist_ok=True)
+        probe = home / ".doctor"
+        probe.write_text("ok")
+        probe.unlink()
+        line(True, "state folder", str(home))
+    except OSError as exc:
+        line(False, "state folder", f"{home} ({exc})", "set IAN_HOME to a writable folder")
+    try:
+        config.load_file()
+        line(True, "config", str(config.config_path()) if config.config_path().exists()
+             else "defaults (no config.toml)")
+    except tomllib.TOMLDecodeError as exc:
+        line(False, "config", f"invalid TOML ({exc})", f"fix or delete {config.config_path()}")
+    if os.environ.get("IAN_VAULT_KEY"):
+        line(True, "vault key", "IAN_VAULT_KEY")
+    else:
+        try:
+            import keyring
+
+            backend = keyring.get_keyring()
+            usable = "fail" not in type(backend).__module__.lower()
+            line(True, "vault key", f"OS keyring ({type(backend).__name__})" if usable
+                 else "no OS keyring: a 0600 key file next to the vault is used")
+        except Exception as exc:  # keyring import/backends vary by OS
+            line(None, "vault key", f"0600 key file (keyring unavailable: {exc})")
+    try:
+        from ian.infrastructure.browser.cdp import find_chrome
+
+        line(True, "browser (login / short-lived pages)", find_chrome())
+    except IanError:
+        line(False, "browser", "no Chrome/Edge/Chromium found",
+             "install Chrome, or `ian config set chrome <path>` (needed for `ian login` "
+             "and ChatGPT sends; Gemini/Claude.ai turns are plain HTTP)")
+    mcp_v = md.version("mcp")
+    line(int(mcp_v.split(".")[0]) >= 2, "MCP SDK", mcp_v, "reinstall: pip install 'mcp>=2.3,<3'")
+    svc = _svc()
+    accounts = svc.vault.accounts()
+    if not accounts:
+        line(False, "sessions", "none", "sign in once: `ian login gemini` (or chatgpt, claude)")
+    for pid, account in accounts:
+        if live:
+            st = _run(svc.provider_status(pid, account))
+            line(st.get("session") == "fresh", f"session {pid}/{account}", st.get("session", ""),
+                 f"`ian login {pid}`")
+        else:
+            line(True, f"session {pid}/{account}", "stored (use --live to probe)")
+    for agent in ("claude", "codex", "gemini", "opencode"):
+        if shutil.which(agent):
+            line(None, f"agent CLI {agent}", f"found — register: `ian install {agent}`")
+    typer.echo("")
+    typer.secho("All good." if not problems else f"{problems} problem(s) found.",
+                fg="green" if not problems else "red")
+    raise typer.Exit(1 if problems else 0)
+
+
 def main() -> None:
     for stream in (sys.stdout, sys.stderr):  # Windows consoles default to cp1252
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure:
             reconfigure(encoding="utf-8", errors="replace")
+    from ian.infrastructure import config
+
+    config.apply()  # config.toml fills unset env vars, before anything reads them
     app()
 
 

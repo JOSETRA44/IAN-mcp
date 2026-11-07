@@ -137,7 +137,16 @@ Decisions: [ADR-0001 Python](docs/adr/0001-python.md) ·
 [ADR-0002 transport ladder](docs/adr/0002-transport-ladder.md) ·
 [ADR-0003 session ownership](docs/adr/0003-session-ownership.md)
 
-## Environment
+## Configuration
+```bash
+ian doctor                         # checks this machine; every problem comes with a fix
+ian config show                    # effective settings and their source (env > file > default)
+ian config set chrome /usr/bin/chromium
+ian config set cache_ttl_s 0       # disable the answer cache
+```
+Settings live in `<IAN_HOME>/config.toml` (`[ian]` table). Environment variables override
+the file, so containers and CI can still set anything:
+
 | Var | Purpose |
 |---|---|
 | `IAN_HOME` | state dir (vault, profiles, sqlite, artifacts); default `~/.ian` |

@@ -34,21 +34,30 @@ from ian.domain.models import Credentials, ProviderInfo
 from ian.infrastructure import paths
 
 _CANDIDATES = [
-    os.environ.get("IAN_CHROME", ""),
+    # Windows
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
     r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
     os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    # macOS
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    "google-chrome", "chromium", "chromium-browser", "microsoft-edge",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+    # Linux / anything on PATH
+    "google-chrome", "google-chrome-stable", "chromium", "chromium-browser",
+    "microsoft-edge", "microsoft-edge-stable", "brave-browser",
 ]
 
 
 def find_chrome() -> str:
-    for c in _CANDIDATES:
+    """IAN_CHROME (env or config.toml) wins; read at call time, not at import."""
+    for c in [os.environ.get("IAN_CHROME", ""), *_CANDIDATES]:
         if c and (Path(c).exists() or shutil.which(c)):
             return shutil.which(c) or c
-    raise NeedsUser("No Chrome/Edge found.", hint="Install Chrome or set IAN_CHROME to its path.")
+    raise NeedsUser("No Chrome/Edge/Chromium found.",
+                    hint="Install Chrome, or point IAN at it: `ian config set chrome <path>`.")
 
 
 def profile_dir(provider: str, account: str) -> Path:
