@@ -350,3 +350,29 @@ itself). Where the agent can do the task alone (controls, n = 10; unrequested op
 n = 5) it does not call IAN and nothing changes. Real-image generation remains unmeasured
 (§8, §11). n = 9 is enough to see a consistent direction on these two task types, not to
 generalise to every task; widen the task set before claiming more.
+
+## 13. Images, next day (2026-11-07)
+
+1. **Thread contamination found and fixed.** Every "new" image request since 2026-11-06
+   14:51 had been appended to one old conversation. Observed **without sending anything**:
+   on a new chat, choosing "Crea una imagen" in ChatGPT's composer menu navigates to an
+   existing image conversation (`/c/6aee3112…`). Fixes: (a) on a new chat the image
+   request goes as plain text and ChatGPT calls its image tool itself; `applied.images`
+   reports whether it did; (b) a general guard — if any menu action moves a new request
+   into an existing thread, IAN does not send and says so. Verified with one real send:
+   new conversation with a single message, real PNG in **33 s** (offline tests for both).
+2. **Agent image runs (n = 3) still failed:** Gemini declined in text every time; ChatGPT
+   twice stayed `in_progress` past the 300 s answer window, then rate-limited (429). Single
+   CLI sends worked (33–50 s). Long waits mean many polls; answer polling now backs off
+   2 s → 4 s (after 30 s) → 8 s (after 90 s). The cause of the long `in_progress` was not
+   established: inspecting it needed reads of a throttled account, and a diagnostic that
+   listed "recent conversations" surfaced the user's own chats — diagnostics must only
+   read conversation ids that IAN's turn log attributes to IAN.
+3. **web-fresh (n = 3), new task kind:** the agent answered with its own WebSearch in both
+   conditions and never called IAN — ties, 12/12 each. Correct restraint: no added value,
+   no waste, for something the agent can already do.
+
+Image generation through agents is therefore **unreliable today** for reasons on the
+providers' side (ChatGPT throttling/long generations, Gemini refusals); IAN now reports
+those failures as typed errors, never mixes threads, never claims an image it does not
+have, and pauses sends to protect the account.

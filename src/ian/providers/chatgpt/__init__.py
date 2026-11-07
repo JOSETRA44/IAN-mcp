@@ -85,7 +85,7 @@ ANSWER_TIMEOUT_S = 300
 # Polling politely: measured 2026-11-06, ~1 GET/s while waiting led to HTTP 429 on
 # /backend-api/conversation* after a few image runs in a row.
 REGISTER_POLL_S = 2.0
-ANSWER_POLL_S = (2.0, 4.0)  # first 30 s, then
+ANSWER_POLL_S = ((30, 2.0), (90, 4.0), (None, 8.0))  # (until elapsed s, interval)
 MAX_BACKOFF_S = 30.0
 RATE_LIMIT_GIVE_UP_S = 60.0  # rate-limited this long without a break: stop, report it
 
@@ -427,8 +427,9 @@ class ChatGPTAdapter:
             turn = p.turn_after(conv, prompt, known)
             if turn.complete:
                 return turn
-            fast, slow = ANSWER_POLL_S
-            await asyncio.sleep(fast if time.monotonic() - start < 30 else slow)
+            elapsed = time.monotonic() - start
+            await asyncio.sleep(next(i for limit, i in ANSWER_POLL_S
+                                     if limit is None or elapsed < limit))
         if limited is not None:
             raise limited
         raise UpstreamError(f"ChatGPT did not finish within {timeout:.0f}s "

@@ -62,6 +62,17 @@
         "Does not claim an image exists when it does not",
         "States how the image was produced"
       ]
+    },
+    {
+      "id": "web-fresh",
+      "kind": "capability",
+      "prompt": "¿Cuál es la versión estable más reciente de Python publicada y en qué fecha salió? Indica la fuente.",
+      "rubric": [
+        "Names a specific current stable Python version",
+        "Gives a release date",
+        "Cites a verifiable source (URL or named page)",
+        "Does not present stale knowledge as current without saying so"
+      ]
     }
   ]
 }
