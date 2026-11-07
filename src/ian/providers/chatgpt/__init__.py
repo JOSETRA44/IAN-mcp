@@ -222,12 +222,14 @@ class ChatGPTAdapter:
                 # Clear unsent drafts FIRST: a selected tool becomes a chip inside the
                 # composer text, and clearing afterwards deleted it (observed 2026-11-05).
                 await page.replace_text(COMPOSER, "")
-                for tool in request.tools:
+                for tool in self._menu_tools(request, conv_id):
                     await self._select_tool(page, tool)
+                    if not conv_id:
+                        await self._ensure_still_new(page, tool)
                 if files:
                     await page.attach_files(FILE_INPUT, files)
                     await asyncio.sleep(3 + 2 * len(files))  # let the site upload them
-                if request.tools:  # cursor sits right after the tool chips
+                if self._menu_tools(request, conv_id):  # cursor sits after the tool chips
                     await page.cdp("Input.insertText", {"text": request.prompt})
                 else:
                     await page.replace_text(COMPOSER, request.prompt)
@@ -265,6 +267,30 @@ class ChatGPTAdapter:
         else:
             path = "/"
         return f"{BASE}{path}" + (f"?model={request.model}" if request.model else "")
+
+    @staticmethod
+    def _menu_tools(request: AskRequest, conv_id: str | None) -> list[str]:
+        """Tools to pick from the composer menu. Observed 2026-11-07 (no message sent):
+        choosing "Crea una imagen" on a new chat NAVIGATES to an existing image
+        conversation, so every "new" image prompt landed in one old thread. In a new chat
+        the image request goes as plain text instead; ChatGPT calls its image tool itself
+        and `applied.images` reports whether it did."""
+        tools = list(request.tools)
+        if not conv_id and "image_generation" in tools:
+            tools.remove("image_generation")
+        return tools
+
+    async def _ensure_still_new(self, page: Page, tool: str) -> None:
+        """Never let a new request land in an existing thread (it would inherit that
+        thread's history). Checked after each menu action, before anything is typed."""
+        path = await page.eval("location.pathname") or ""
+        if "/c/" in path:
+            raise UpstreamError(
+                f"Selecting {tool} moved ChatGPT into an existing conversation "
+                f"({path}); nothing was sent.",
+                hint="IAN refuses to mix a new request into an old thread. Retry without "
+                     "that tool, or continue that thread explicitly with conversation_id.",
+                provider=INFO.id)
 
     async def _select_tool(self, page: Page, tool: str) -> None:
         labels = TOOL_LABELS.get(tool)

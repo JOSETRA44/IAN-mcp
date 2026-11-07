@@ -1,5 +1,6 @@
 import pytest
 
+from ian.domain.models import AskRequest
 from ian.providers.chatgpt import protocol as p
 
 
@@ -177,3 +178,28 @@ async def test_rate_limit_gives_up_early_not_after_the_whole_answer_window(monke
                                                timeout=300)
     assert now[0] <= cg.RATE_LIMIT_GIVE_UP_S + cg.MAX_BACKOFF_S  # not ~300 s
     assert "Still rate-limited" in err.value.hint
+
+
+def test_image_tool_is_not_picked_from_the_menu_on_a_new_chat():
+    from ian.providers.chatgpt import ChatGPTAdapter
+
+    new = AskRequest("chatgpt", "draw", tools=("image_generation", "web_search"))
+    assert ChatGPTAdapter._menu_tools(new, None) == ["web_search"]
+    assert ChatGPTAdapter._menu_tools(new, "c1") == ["image_generation", "web_search"]
+
+
+async def test_new_request_never_lands_in_an_existing_thread():
+    from ian.domain.errors import UpstreamError
+    from ian.providers.chatgpt import ChatGPTAdapter
+
+    class _Page:
+        def __init__(self, path):
+            self.path = path
+
+        async def eval(self, expr):
+            return self.path
+
+    await ChatGPTAdapter()._ensure_still_new(_Page("/"), "web_search")  # fine
+    with pytest.raises(UpstreamError) as err:
+        await ChatGPTAdapter()._ensure_still_new(_Page("/c/6aee3112-79d8"), "image_generation")
+    assert "nothing was sent" in err.value.message
