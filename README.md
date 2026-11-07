@@ -65,10 +65,33 @@ session, add `--borrowed` so IAN never rotates it (rotation would log that brows
 ian ui          # http://127.0.0.1:8765 — workspaces, multi-AI tasks, compare, continue
 ```
 Create a task once, send it to several AIs with different approaches (critic, implementer,
-devil's advocate…), watch them run, compare side by side, ask for a cross-review or a
-synthesis, and continue any line of work later. Workspaces are shared with MCP
-(`ian_task`) and the CLI (`ian tasks`); every turn is traced (`ui|mcp|cli`, purpose,
-task/assignment). Design and validation: `docs/research/2026-11-06-collaboration-platform.md`.
+devil's advocate…), watch them run with live timers, compare them in a table (reported
+model, duration, words, tools) and side by side, see what an answer changed after a
+cross-review (`±` diff), ask for a synthesis, and continue any line of work later.
+
+- **Tareas** — tasks, retry/regenerate one answer, archive/restore/delete, verdicts
+  (★ preferred · ✓ useful · ✗ wrong).
+- **Valorar** — unrated answers one at a time: `1`/`2`/`3`, `S` skip, `←`/`→`, `O` open.
+- **Observabilidad** — measured latency (p50/p95) per AI and model, success, errors with
+  their message, tools, health and protective pauses, human verdicts, recent turns.
+- `Ctrl/⌘+K` command menu for every action and task; `?` lists the shortcuts; works on
+  mobile (drawer navigation).
+
+Task work runs in detached `ian worker` processes, so closing the browser, `ian ui` or the
+agent does not stop it. Workspaces are shared with MCP (`ian_task`) and the CLI
+(`ian tasks`); every turn is traced (`ui|mcp|cli`, purpose, task/assignment).
+Design and evidence: `docs/research/2026-11-06-collaboration-platform.md`,
+`docs/research/2026-11-06-platform-maturity.md`.
+
+### Metrics
+```bash
+ian metrics                 # per AI/model: health, n, success, p50, p95, errors (24 h)
+ian metrics --hours 168 --json
+ian metrics --prune-days 90 # drop old turn records (turns of existing tasks are kept)
+```
+Every number comes from the turn log; p95 needs ≥ 5 samples; cached answers are counted
+apart. After a rate limit IAN pauses sends to that AI for 10 min to protect the account
+(`fresh=true` overrides), and says so instead of failing later.
 
 ### Register with your agent
 ```bash
@@ -84,10 +107,10 @@ ian install opencode   # prints the JSON block for opencode.json
 | `ian_ask` | prompt a web AI with `model`, `reasoning`, `tools` (web_search, deep_research, image_generation), `assistant`, `project`, `files`; continue with `conversation_id`; `background` → job; identical plain questions are served from a 6 h cache (`cached_at`), `fresh=true` resends |
 | `ian_catalog` | the account's live models (+ reasoning levels and tools each accepts), plan, assistants, projects — compact by default, `detailed=true` for labels/notes/everything |
 | `ian_job` | status / result / cancel of background asks (deep research is always background) |
-| `ian_task` | the same persistent multi-AI tasks the web UI shows: create (several approaches), run, status, continue, review, synthesize |
+| `ian_task` | the same persistent multi-AI tasks the web UI shows: create (several approaches), run, rerun one, status, continue, review, synthesize, judge (record which answer the agent used) |
 | `ian_context` | search the user's past chats across providers (read-only) → ranked, budgeted snippets with provenance; or relevant excerpts of one chat; no arguments → IAN's recent threads |
 | `ian_consult` | independent (blind, neutral, structured) opinions; `mode="debate"` adds an anonymised critique round |
-| `ian_providers` | capabilities + login state + 24 h health measured from real turns (ok/degraded/down/unknown, p50/p95 s, success rate); `check_sessions` probes live |
+| `ian_providers` | capabilities + login state + 24 h health measured from real turns (ok/degraded/down/unknown, p50/p95 s, success rate, `paused_for_s` during a protective pause); `check_sessions` probes live |
 
 Agent guidance (when to continue a thread vs. quote context, how to avoid flattering
 answers, how to keep context small) ships as a skill: `ian install skill --apply` copies
@@ -101,11 +124,13 @@ Errors come back as `is_error` with a `code` and an actionable `hint` (e.g.
 src/ian/
   domain/          entities, capability matrix, typed errors — no I/O
   application/     ports, use cases (IanService), recovery policy, provider registry
-  infrastructure/  encrypted vault + cross-process lock, sqlite (conversations, jobs),
-                   CDP browser (login / mint), paths (~/.ian)
+  application/     … metrics (from the turn log), tasks + work orders, jobs, context,
+                   deliberation, policies (recovery, rate-limit cool-down)
+  infrastructure/  encrypted vault + cross-process lock, sqlite (conversations, jobs,
+                   tasks, turn log, answer cache), detached workers, CDP browser, paths
   providers/       _sdk/ (WebSession, PageTransport + with_page_fallback, ephemeral_page),
                    gemini/ claude/ chatgpt/ (protocol.py pure + adapter), google/, fake/
-  interfaces/      cli.py (typer), mcp_server.py (MCP SDK v2)
+  interfaces/      cli.py (typer), mcp_server.py (MCP SDK v2), web/ (Starlette + static UI)
   container.py     composition root
 ```
 Decisions: [ADR-0001 Python](docs/adr/0001-python.md) ·
@@ -121,6 +146,8 @@ Decisions: [ADR-0001 Python](docs/adr/0001-python.md) ·
 | `IAN_CHROME` | browser executable for login/mint |
 | `IAN_DISABLE_MINT=1` | never relaunch a browser automatically (Workspace accounts) |
 | `IAN_ENABLE_FAKE=1` | enable the offline `fake` provider |
+| `IAN_CACHE_TTL_S` | answer-cache lifetime for identical plain questions; default 21600, `0` disables |
+| `IAN_TASKS_INPROCESS=1` | run task/job work in the calling process instead of detached workers |
 
 ## Development
 ```bash
@@ -128,7 +155,13 @@ uv sync
 uv run pytest -q                 # offline suite
 uv run ruff check src tests && uv run pyright
 uv run python tools/e2e_mcp.py fake "hola" --continue "otra"   # MCP over stdio
+uv run python tools/ui_check.py   # drives the web UI with real keyboard/mouse (isolated home)
+uv run python tools/measure_mcp_cost.py --live   # tokens the MCP tools cost an agent
+uv run python tools/eval_agents.py --tasks context-cache --repeat 5   # A/B with vs without IAN
 ```
+`eval_agents.py` runs the same agent CLI with and without IAN (isolated: no shell, `~/.ian`
+unreadable), records time/tokens/cost/tool calls, and has a blind judge score each pair
+against a rubric. It spends the agent's plan (and web-AI quota for IAN runs).
 
 > Unofficial. Uses your personal web sessions; automated use may conflict with a service's
 > terms and can get an account rate-limited or flagged. Keep volumes human-scale.
