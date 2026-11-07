@@ -177,6 +177,24 @@ class SqliteWorkspaceRepo:
             c.execute("DELETE FROM assignments WHERE task_id=?", (task_id,))
             c.execute("DELETE FROM tasks WHERE id=?", (task_id,))
 
+    def unrated(self, limit: int = 50) -> list[dict]:
+        """Finished, unrated results of active tasks, newest first (the review queue)."""
+        with closing(self._c()) as c:
+            rows = c.execute(
+                "SELECT t.id, t.title, a.data FROM assignments a JOIN tasks t ON t.id=a.task_id"
+                " WHERE t.archived=0 ORDER BY t.updated_at DESC").fetchall()
+        out = []
+        for task_id, title, data in rows:
+            d = json.loads(data)
+            if d.get("status") == "done" and not d.get("verdict") and d.get("result"):
+                out.append({"task_id": task_id, "task": title, "assignment_id": d["id"],
+                            "provider": d["provider"], "approach": d.get("approach"),
+                            "model": (d.get("applied") or {}).get("model") or d.get("model"),
+                            "result": d["result"], "finished_at": d.get("finished_at")})
+                if len(out) >= limit:
+                    break
+        return out
+
     def verdicts_since(self, since: float) -> list[tuple[str, str, str | None, str | None]]:
         """(provider, approach, verdict, verdict_by) of every finished assignment in tasks
         updated since `since`."""

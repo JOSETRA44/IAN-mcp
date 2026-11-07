@@ -376,3 +376,12 @@ Image generation through agents is therefore **unreliable today** for reasons on
 providers' side (ChatGPT throttling/long generations, Gemini refusals); IAN now reports
 those failures as typed errors, never mixes threads, never claims an image it does not
 have, and pauses sends to protect the account.
+
+## 14. Review queue (LangSmith-style annotation queue)
+
+Human verdicts are IAN's quality signal, and rating task by task kept them sparse (0 rated
+results after two days of use, §1 table). New *Valorar* section: unrated finished results
+of active tasks, one at a time, rated with `1` Preferida · `2` Útil · `3` Incorrecta,
+`S` skip, `O` open the task; the pending count shows in the nav. Same verdict store as the
+task view (human verdicts only, separate from agent verdicts). Covered by unit/API tests
+and by `tools/ui_check.py` (now 15 interaction checks).

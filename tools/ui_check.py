@@ -145,6 +145,19 @@ async def flow(d: Driver, url: str) -> list[str]:
     await d.shot("task-done")
     passed("results arrive and show word count + verdict buttons")
 
+    task_url = await d.js("location.hash")
+    await d.cdp("Page.navigate", {"url": url + "#/review"})
+    await d.until("!!document.querySelector('[data-rq]')", "review queue shows the result")
+    count = await d.js("document.querySelector('#nav-review').textContent")
+    await d.shot("review-queue")
+    await d.key("2", "Digit2", 50)
+    await d.until("document.querySelector('h1').innerText.includes('Todo valorado')",
+                  "rating with key 2 empties the queue")
+    passed(f"Valorar queue ({count} pending): key 2 rates 'Útil' and the queue empties")
+    await d.cdp("Page.navigate", {"url": url + task_url})
+    await d.until("!!document.querySelector('.vbtn.useful.on')", "verdict visible on the task")
+    passed("the verdict given in the queue shows on the task")
+
     await d.click('.vbtn.preferred')
     await d.until("!!document.querySelector('.card.result.v-preferred')", "preferred style")
     passed("★ Preferida marks the card and persists (re-rendered from the API)")

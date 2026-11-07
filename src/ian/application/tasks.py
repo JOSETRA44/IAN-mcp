@@ -166,6 +166,10 @@ class TaskService:
         self.repo.save_assignment(task_id, target)
         return self.get(task_id)
 
+    def review_queue(self, limit: int = 50) -> list[dict[str, Any]]:
+        """Unrated finished results across active tasks, for quick human rating."""
+        return self.repo.unrated(limit)
+
     def archive(self, task_id: str, archived: bool = True) -> Task:
         self.get(task_id)
         self.repo.set_archived(task_id, archived)

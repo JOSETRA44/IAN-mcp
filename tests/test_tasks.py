@@ -193,3 +193,21 @@ async def test_prune_keeps_turns_of_existing_tasks(ts):
     assert len(repo.turns_since(0)) == 2
     assert repo.prune_turns(_time.time() + 1) == 1  # only the loose one
     assert [t.task_id for t in repo.turns_since(0)] == [task.id]
+
+
+async def test_review_queue_lists_only_unrated_results_of_active_tasks(ts):
+    service, _ = ts
+    ws = service.create_workspace("W")
+    t1 = service.create_task(ws.id, "Uno", "b", [AssignmentSpec("fake", "A"),
+                                                 AssignmentSpec("fake", "B")])
+    t2 = service.create_task(ws.id, "Dos", "b", [AssignmentSpec("fake", "C")])
+    for t in (t1, t2):
+        service.run(t.id)
+        await service.wait(t.id, timeout=10)
+    assert len(service.review_queue()) == 3
+    a = service.get(t1.id).assignments[0]
+    service.judge(t1.id, a.id, "useful")
+    service.archive(t2.id)
+    q = service.review_queue()
+    assert [(x["task"], x["approach"]) for x in q] == [("Uno", "B")]
+    assert q[0]["result"].startswith("echo#1")

@@ -70,6 +70,7 @@ def test_metrics_verdict_archive_delete_over_http(client):
     r = client.post(f"/api/tasks/{task['id']}/assignments/{asg}/verdict",
                     json={"verdict": "preferred"}).json()
     assert r["assignments"][0]["verdict"] == "preferred"
+    assert client.get("/api/review").json()["total"] == 0  # the only result is rated
     m = client.get("/api/metrics?hours=24").json()
     assert m["totals"]["sent"] >= 1 and m["judgements"]["fake"]["preferred"] == 1
     assert m["recent"][0]["provider"] == "fake"

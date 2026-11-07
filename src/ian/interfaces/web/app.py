@@ -207,6 +207,12 @@ async def get_metrics(request: Request) -> dict[str, Any]:
     return metrics().report(hours)
 
 
+@api
+async def review_queue(_: Request) -> dict[str, Any]:
+    items = tasks().review_queue(50)
+    return {"total": len(items), "items": items}
+
+
 async def artifact(request: Request) -> Response:
     if not _authorized(request) and request.query_params.get("t") != TOKEN:
         return Response(status_code=403)
@@ -237,6 +243,7 @@ def create_app() -> Starlette:
         Route("/api/context", search_context),
         Route("/api/catalog/{provider}", catalog),
         Route("/api/metrics", get_metrics),
+        Route("/api/review", review_queue),
         Route("/artifact", artifact),
         Mount("/static", app=StaticFiles(directory=STATIC), name="static"),
     ])

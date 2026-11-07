@@ -174,7 +174,8 @@ function renderSidebar() {
     : `<div class="empty small">${!S.ws ? "" : f ? "Sin coincidencias" : S.archived ? "Nada archivado" : "Aún no hay tareas"}</div>`;
   $("#toggle-archived").textContent = S.archived ? "← Volver a activas" : "Ver archivadas";
   document.querySelectorAll("[data-nav]").forEach(a => a.classList.toggle("active",
-    a.dataset.nav === (location.hash.startsWith("#/obs") ? "obs" : "tasks")));
+    a.dataset.nav === (location.hash.startsWith("#/obs") ? "obs"
+      : location.hash.startsWith("#/review") ? "review" : "tasks")));
 }
 document.addEventListener("click", e => {
   const ws = e.target.closest("[data-ws]");
@@ -246,6 +247,7 @@ function route() {
   const m = hsh.match(/^#\/t\/([\w-]+)/);
   if (m) openTask(m[1]);
   else if (hsh.startsWith("#/obs")) { S.task = null; renderSidebar(); showObservability(); }
+  else if (hsh.startsWith("#/review")) { S.task = null; renderSidebar(); showReview(); }
   else { S.task = null; renderSidebar(); showComposer(); }
 }
 window.addEventListener("hashchange", route);
@@ -589,6 +591,54 @@ function bindTask() {
   });
 }
 
+// ---------- review queue (LangSmith-style annotation queue) ----------
+// Human verdicts are IAN's quality signal; rating task by task kept it sparse. Here unrated
+// results come one at a time: 1 Preferida · 2 Útil · 3 Incorrecta · S saltar · O abrir tarea.
+const RQ = { items: [], i: 0 };
+async function refreshReviewCount() {
+  try { const r = await api("/api/review"); RQ.items = r.items;
+    $("#nav-review").textContent = r.total ? String(r.total) : ""; } catch { /* optional */ }
+}
+async function showReview() {
+  await refreshReviewCount(); RQ.i = Math.min(RQ.i, Math.max(0, RQ.items.length - 1));
+  renderReview();
+}
+function renderReview() {
+  const it = RQ.items[RQ.i];
+  if (!it) {
+    view.innerHTML = `<div class="page-head"><div><span class="mono-label">Valorar</span><h1>Todo valorado</h1></div></div>
+      <div class="card"><div class="card-inner"><p class="body-copy" style="margin:0">No quedan respuestas sin valorar en tareas activas.
+      Tus valoraciones aparecen en Observabilidad → Valoración humana.</p></div></div>`;
+    return;
+  }
+  view.innerHTML = `<div class="page-head"><div><span class="mono-label">Valorar · ${RQ.i + 1} de ${RQ.items.length}</span>
+      <h1 class="${it.task.length > 48 ? "long" : ""}">${esc(it.task)}</h1></div>
+      <div class="row"><a class="btn small" href="#/t/${esc(it.task_id)}">Abrir tarea <kbd>O</kbd></a></div></div>
+    <div class="card result"><div class="card-inner">
+      <div class="result-head"><span class="approach">${esc(it.approach || "")}</span>
+        <span class="pill">${esc(providerName(it.provider))}${it.model ? " · " + esc(it.model) : ""}</span>
+        <span class="timer">${ago(it.finished_at)}</span></div>
+      <div class="md">${md(it.result)}</div>
+      <div class="result-foot"><span class="subtle-2">${words(it.result)} palabras · ¿Te sirvió?</span><span class="grow"></span>
+        <div class="verdicts">${VERDICTS.map(([v, ico, label], n) =>
+          `<button class="vbtn ${v}" data-rq="${v}">${ico} ${label} <kbd>${n + 1}</kbd></button>`).join("")}
+          <button class="vbtn" data-rq="skip">Saltar <kbd>S</kbd></button></div></div>
+    </div></div>
+    <p class="subtle footnote">“Preferida” es la mejor respuesta de su tarea (solo una por tarea). Solo cuentan tus valoraciones, no las de agentes.</p>`;
+  view.querySelectorAll("[data-rq]").forEach(b => b.onclick = () => rate(b.dataset.rq));
+}
+async function rate(v) {
+  const it = RQ.items[RQ.i]; if (!it) return;
+  if (v !== "skip") {
+    try { await api(`/api/tasks/${it.task_id}/assignments/${it.assignment_id}/verdict`, { method: "POST", body: { verdict: v } });
+      RQ.items.splice(RQ.i, 1); }
+    catch (err) { return toast(err.message, "bad"); }
+  } else RQ.i = (RQ.i + 1) % Math.max(1, RQ.items.length);
+  $("#nav-review").textContent = RQ.items.length ? String(RQ.items.length) : "";
+  if (RQ.i >= RQ.items.length) RQ.i = 0;
+  renderReview();
+}
+
 // ---------- observability ----------
 async function showObservability() {
   view.innerHTML = `<div class="page-head"><div><span class="mono-label">Observabilidad</span><h1>Rendimiento medido</h1></div></div>
@@ -688,6 +738,7 @@ function commands() {
   const items = [
     { label: "Nueva tarea", hint: "N", run: () => S.ws ? go("#/") : newWorkspace() },
     { label: "Observabilidad", hint: "O", run: () => go("#/obs") },
+    { label: "Valorar respuestas pendientes", run: () => go("#/review") },
     { label: "Nuevo workspace", run: newWorkspace },
     { label: S.archived ? "Ver tareas activas" : "Ver tareas archivadas", run: () => { S.archived = !S.archived; loadTasks(); } },
     ...S.workspaces.filter(w => w.id !== S.ws).map(w => ({ label: `Cambiar a workspace: ${w.name}`, run: () => { S.ws = w.id; S.task = null; loadTasks().then(() => go("#/")); } })),
@@ -742,11 +793,16 @@ document.addEventListener("keydown", e => {
   if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && $("#t-run")) { e.preventDefault(); runDraft(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openPalette(); return; }
   if (typing || e.ctrlKey || e.metaKey || e.altKey || document.querySelector(".modal-scrim")) return;
+  if (location.hash.startsWith("#/review") && RQ.items.length) {
+    const map = { "1": "preferred", "2": "useful", "3": "wrong", s: "skip" };
+    if (map[e.key]) { e.preventDefault(); rate(map[e.key]); return; }
+    if (e.key === "o") { e.preventDefault(); go(`#/t/${RQ.items[RQ.i].task_id}`); return; }
+  }
   if (e.key === "n") { e.preventDefault(); S.ws ? go("#/") : newWorkspace(); }
   else if (e.key === "/") { e.preventDefault(); $("#task-filter").focus(); }
   else if (e.key === "o") go("#/obs");
 });
 
 // ---------- boot ----------
-loadState().then(route).catch(err => toast(err.message, "bad"));
+loadState().then(route).then(refreshReviewCount).catch(err => toast(err.message, "bad"));
 setInterval(() => { if (!document.hidden) api("/api/state").then(d => { S.providers = d.providers; renderProviders(); }).catch(() => {}); }, 60000);
