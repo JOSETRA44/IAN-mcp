@@ -184,3 +184,10 @@ h1.long { font-size: 26px; line-height: 1.15; }
 @media (max-width: 900px), (pointer: coarse) { kbd { display: none; } }
 
 .pause-note { font: 10.5px var(--mono); color: var(--warn-text); margin-top: 3px; white-space: nowrap; }
+
+/* ---- version diff ---- */
+.modal.xl { width: min(900px, 94vw); }
+.diff { white-space: pre-wrap; font: 13px/1.65 var(--sans); max-height: 60vh; overflow: auto;
+  padding: 12px; border-radius: 12px; background: rgba(255,255,255,.7); border: 1px solid #edf0f7; }
+.dins { background: #e3f7ea; color: var(--ok-text); border-radius: 3px; }
+.ddel { background: #fde8e8; color: #9b2c2c; text-decoration: line-through; border-radius: 3px; }

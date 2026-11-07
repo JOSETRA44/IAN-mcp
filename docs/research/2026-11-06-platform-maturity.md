@@ -385,3 +385,21 @@ of active tasks, one at a time, rated with `1` Preferida · `2` Útil · `3` Inc
 `S` skip, `O` open the task; the pending count shows in the nav. Same verdict store as the
 task view (human verdicts only, separate from agent verdicts). Covered by unit/API tests
 and by `tools/ui_check.py` (now 15 interaction checks).
+
+## 15. In-depth comparison with the products' own documentation
+
+Read from the vendors' docs (not search snippets): [Langfuse annotation queues](https://langfuse.com/docs/evaluation/evaluation-methods/annotation-queues),
+[Langfuse sessions](https://langfuse.com/docs/observability/features/sessions),
+[LangSmith compare experiments](https://docs.langchain.com/langsmith/compare-experiment-results).
+
+| Their feature | Decision for IAN | Why |
+|---|---|---|
+| Annotation queue: `→`/`←` next/previous, `1`–`9` options, Complete + next, `?` cheatsheet | **Adopted**: `←`/`→`, `1`/`2`/`3`, `S`, rating advances, `?` opens a shortcuts guide everywhere | IAN's quality signal depends on people rating quickly |
+| Diff view between two outputs | **Adopted where it means something**: `±` on an answer shows a word-level diff between its previous and current version (after cross-review, regeneration or follow-up) | Same AI, same task: "what did the critique change?" is the question. Across different AIs a diff stays noise |
+| Source/baseline experiment with red/green regressions | Not adopted | LangSmith compares runs of one dataset; an IAN task compares *different approaches*, with no baseline to regress from |
+| Score types (categorical/boolean/numeric), comments, corrected outputs | Partly (categorical: preferred/useful/wrong) | A single person rating answers; comments/corrections can follow if verdicts become common |
+| Sessions grouping traces; session replay; bookmark/publish | Already covered by tasks + trace table; publish not adopted | Local, private tool: no public links by design |
+| Per-column filters, show/hide columns | Provider/status filters and sorting on recent turns | More filters once there are thousands of turns |
+
+`tools/ui_check.py` now asserts 17 interactions, including the diff dialog and the
+shortcuts guide.

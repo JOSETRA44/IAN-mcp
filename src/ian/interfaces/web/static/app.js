@@ -533,6 +533,7 @@ function resultCard(a) {
       <span class="grow"></span>
       ${finished ? `<button class="icon-btn" data-copy="${esc(a.result || "")}" title="Copiar respuesta" aria-label="Copiar">⧉</button>
         <button class="icon-btn" data-rerun="${a.id}" title="Regenerar en una conversación nueva" aria-label="Regenerar">↻</button>` : ""}
+      ${finished && (a.history || []).length >= 2 ? `<button class="icon-btn" data-diff="${a.id}" title="Qué cambió respecto a la versión anterior (p. ej. tras la revisión cruzada)" aria-label="Ver cambios">±</button>` : ""}
       ${a.url ? `<a href="${esc(a.url)}" target="_blank" rel="noopener" title="Abrir la conversación en el servicio">abrir ↗</a>` : ""}</div>
     ${badges ? `<div class="badges">${badges}</div>` : ""}
     ${body}
@@ -571,6 +572,10 @@ function bindTask() {
       try { await api(`/api/tasks/${t.id}`, { method: "DELETE" }); toast("Tarea eliminada"); await loadTasks(); go("#/"); }
       catch (err) { toast(err.message, "bad"); }
     });
+  document.querySelectorAll("[data-diff]").forEach(b => b.onclick = () => {
+    const a = t.assignments.find(x => x.id === b.dataset.diff), h = a.history || [];
+    showDiff(h[h.length - 2], h[h.length - 1], a);
+  });
   document.querySelectorAll("[data-jump]").forEach(r => r.onclick = () => {
     const card = document.querySelector(`[data-asg="${r.dataset.jump}"]`);
     if (card) { card.scrollIntoView({ behavior: "smooth", block: "start" }); card.classList.add("flash"); setTimeout(() => card.classList.remove("flash"), 1200); }
@@ -589,6 +594,48 @@ function bindTask() {
       act(() => api(`/api/tasks/${t.id}/assignments/${id}/continue`, { method: "POST", body: { prompt } })); };
     send.onclick = goSend; input.onkeydown = e => { if (e.key === "Enter") goSend(); };
   });
+}
+
+function showShortcuts() {
+  const rows = [["Ctrl/⌘ K", "Buscar o ejecutar cualquier acción o tarea"], ["N", "Nueva tarea"], ["/", "Filtrar tareas"],
+    ["O", "Observabilidad (en Valorar: abrir la tarea)"], ["Ctrl/⌘ Enter", "Ejecutar la tarea del formulario"],
+    ["Enter", "Enviar continuación"], ["1 · 2 · 3", "Valorar: Preferida · Útil · Incorrecta"], ["S", "Valorar: saltar"],
+    ["← →", "Valorar: anterior / siguiente"], ["Esc", "Cerrar diálogos"], ["?", "Esta ayuda"]];
+  modal(`<span class="mono-label">Atajos de teclado</span><table class="trace data">${rows.map(([k, v]) =>
+    `<tr><td style="width:130px"><kbd>${k}</kbd></td><td>${v}</td></tr>`).join("")}</table>
+    <div class="row" style="justify-content:flex-end"><button class="btn" data-close>Cerrar</button></div>`,
+    (scrim, close) => { $("[data-close]", scrim).onclick = close; $("[data-close]", scrim).focus(); });
+}
+
+// ---------- version diff ----------
+// Word-level LCS diff. Only offered between versions of the SAME answer (before/after a
+// cross-review, a regeneration or a follow-up): across different AIs a diff is noise.
+function wordDiff(a, b) {
+  const x = String(a || "").split(/(\s+)/), y = String(b || "").split(/(\s+)/);
+  if (x.length * y.length > 6e6) return null;  // too long to diff in the page
+  const n = x.length, m = y.length, L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
+    L[i][j] = x[i] === y[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const out = []; let i = 0, j = 0;
+  while (i < n && j < m) {
+    if (x[i] === y[j]) { out.push(["=", x[i]]); i++; j++; }
+    else if (L[i + 1][j] >= L[i][j + 1]) out.push(["-", x[i++]]);
+    else out.push(["+", y[j++]]);
+  }
+  while (i < n) out.push(["-", x[i++]]);
+  while (j < m) out.push(["+", y[j++]]);
+  return out;
+}
+function showDiff(prev, cur, a) {
+  const d = wordDiff(prev.result, cur.result);
+  const added = d ? d.filter(([k, w]) => k === "+" && w.trim()).length : 0;
+  const removed = d ? d.filter(([k, w]) => k === "-" && w.trim()).length : 0;
+  const body = !d ? `<p class="subtle">Las versiones son demasiado largas para compararlas aquí.</p>`
+    : `<div class="diff">${d.map(([k, w]) => k === "=" ? esc(w) : `<span class="d${k === "+" ? "ins" : "del"}">${esc(w)}</span>`).join("")}</div>`;
+  modal(`<div class="row"><span class="mono-label grow">${esc(a.approach)} · ${esc(prev.kind)} → ${esc(cur.kind)}</span>
+      <span class="pill" style="color:var(--ok-text)">+${added}</span><span class="pill bad">−${removed}</span></div>
+    ${body}<div class="row" style="justify-content:flex-end"><button class="btn" data-close>Cerrar</button></div>`,
+    (scrim, close) => { scrim.querySelector(".modal").classList.add("wide", "xl"); $("[data-close]", scrim).onclick = close; $("[data-close]", scrim).focus(); });
 }
 
 // ---------- review queue (LangSmith-style annotation queue) ----------
@@ -619,7 +666,7 @@ function renderReview() {
         <span class="pill">${esc(providerName(it.provider))}${it.model ? " · " + esc(it.model) : ""}</span>
         <span class="timer">${ago(it.finished_at)}</span></div>
       <div class="md">${md(it.result)}</div>
-      <div class="result-foot"><span class="subtle-2">${words(it.result)} palabras · ¿Te sirvió?</span><span class="grow"></span>
+      <div class="result-foot"><span class="subtle-2">${words(it.result)} palabras · ¿Te sirvió? · <kbd>←</kbd><kbd>→</kbd> navegar · <kbd>?</kbd> atajos</span><span class="grow"></span>
         <div class="verdicts">${VERDICTS.map(([v, ico, label], n) =>
           `<button class="vbtn ${v}" data-rq="${v}">${ico} ${label} <kbd>${n + 1}</kbd></button>`).join("")}
           <button class="vbtn" data-rq="skip">Saltar <kbd>S</kbd></button></div></div>
@@ -794,6 +841,10 @@ document.addEventListener("keydown", e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openPalette(); return; }
   if (typing || e.ctrlKey || e.metaKey || e.altKey || document.querySelector(".modal-scrim")) return;
   if (location.hash.startsWith("#/review") && RQ.items.length) {
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      e.preventDefault(); const n = RQ.items.length;
+      RQ.i = (RQ.i + (e.key === "ArrowRight" ? 1 : n - 1)) % n; renderReview(); return;
+    }
     const map = { "1": "preferred", "2": "useful", "3": "wrong", s: "skip" };
     if (map[e.key]) { e.preventDefault(); rate(map[e.key]); return; }
     if (e.key === "o") { e.preventDefault(); go(`#/t/${RQ.items[RQ.i].task_id}`); return; }
@@ -801,6 +852,7 @@ document.addEventListener("keydown", e => {
   if (e.key === "n") { e.preventDefault(); S.ws ? go("#/") : newWorkspace(); }
   else if (e.key === "/") { e.preventDefault(); $("#task-filter").focus(); }
   else if (e.key === "o") go("#/obs");
+  else if (e.key === "?") { e.preventDefault(); showShortcuts(); }
 });
 
 // ---------- boot ----------

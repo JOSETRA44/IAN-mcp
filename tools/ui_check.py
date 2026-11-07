@@ -89,8 +89,8 @@ class Driver:
     async def type(self, text):
         await self.cdp("Input.insertText", {"text": text})
 
-    async def key(self, key, code, vk, ctrl=False):
-        mods = 2 if ctrl else 0
+    async def key(self, key, code, vk, ctrl=False, shift=False):
+        mods = (2 if ctrl else 0) | (8 if shift else 0)
         for kind in ("keyDown", "keyUp"):
             await self.cdp("Input.dispatchKeyEvent", {
                 "type": kind, "key": key, "code": code, "windowsVirtualKeyCode": vk,
@@ -100,7 +100,8 @@ class Driver:
     async def shot(self, name):
         self.step += 1
         data = (await self.cdp("Page.captureScreenshot", {"format": "png"}))["data"]
-        (self.out / f"{self.step:02d}-{name}.png").write_bytes(base64.b64decode(data))
+        safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in name)
+        (self.out / f"{self.step:02d}-{safe}.png").write_bytes(base64.b64decode(data))
 
 
 async def flow(d: Driver, url: str) -> list[str]:
@@ -167,6 +168,20 @@ async def flow(d: Driver, url: str) -> list[str]:
     await d.until(f"document.querySelectorAll('.history details').length > {n_hist}",
                   "rerun adds the previous answer to history", 30)
     passed("↻ regenerates one answer and keeps the previous one in history")
+
+    await d.until("!!document.querySelector('[data-diff]')", "± button after a new version")
+    await d.click("[data-diff]")
+    await d.until("!!document.querySelector('.diff')", "version diff dialog")
+    await d.shot("version-diff")
+    await d.key("Escape", "Escape", 27)
+    await d.until("!document.querySelector('.modal-scrim')", "Esc closes the diff")
+    passed("± shows what changed between the two versions; Esc closes it")
+    await d.key("?", "Slash", 191, shift=True)
+    await d.until("document.querySelector('.modal') && "
+                  "document.querySelector('.modal').innerText.toLowerCase().includes('atajos')",
+                  "? guide")
+    await d.key("Escape", "Escape", 27)
+    passed("? opens the keyboard shortcuts guide")
 
     await d.key("k", "KeyK", 75, ctrl=True)
     await d.until("!!document.querySelector('#pq')", "command menu")
