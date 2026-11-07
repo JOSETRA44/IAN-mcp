@@ -325,6 +325,28 @@ reset hint and the advice to use another provider; `fresh=true` overrides. Cache
 are still served. The refusal is not logged as a turn (nothing was sent), so metrics keep
 counting only real traffic. Applies to every path (ask, consult, deliberation, tasks).
 
-Results added since §10: **opinion-explicit n = 5: IAN 5/5, rubric 20/20 vs 2/20.**
+Results added since §10: **opinion-explicit n = 5: IAN 5/5, rubric 20/20 vs 3/20** (corrected: an earlier summary said 2/20; recomputed from the judgement files).
 Image generation stays unmeasured: ChatGPT kept rate-limiting reads after sends all
 afternoon and Gemini declined; measuring it requires a clear account, not more attempts.
+
+## 12. Combined results, valid runs only (n = 9 per cell)
+
+The last repeat of the extension run hit the *agent's* own usage limit ("You've hit your
+5-hour limit") in both conditions; those runs and their judgements are excluded, and the
+harness now marks such runs invalid and skips judging the pair. Computed from the raw
+`runs.jsonl` / `judgements.jsonl` files, not from earlier summaries.
+
+| Task | Cond. | n | wall s mean (median) | cost $ | IAN calls | IAN result chars | Judge | Rubric met |
+|---|---|---|---|---|---|---|---|---|
+| past context | baseline | 9 | 16.1 (16.1) | 0.066 | – | – | 0 | 9/36 |
+| | ian | 9 | 25.5 (25.3) | 0.093 | 3.0 | 10 066 | **9/9** | **36/36** |
+| second opinions requested | baseline | 9 | 24.7 (20.5) | 0.097 | – | – | 0 | 7/36 |
+| | ian | 9 | 40.6 (32.5) | 0.075 | 2.0 | 4 353 | **8/9** (+1 verdict unparsed) | **36/36** |
+
+Reading: where the task needs something only IAN provides (the user's earlier AI chats,
+other AIs' independent views), IAN turns failing answers into complete ones, for ~10–16 s
+and ≈ ¢2–3 more per answer (opinions were even cheaper with IAN: the agent writes less
+itself). Where the agent can do the task alone (controls, n = 10; unrequested opinion,
+n = 5) it does not call IAN and nothing changes. Real-image generation remains unmeasured
+(§8, §11). n = 9 is enough to see a consistent direction on these two task types, not to
+generalise to every task; widen the task set before claiming more.

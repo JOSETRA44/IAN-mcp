@@ -98,6 +98,9 @@ def run_agent(prompt: str, config: Path, model: str | None, max_turns: int,
                     "is_error": ev.get("is_error")}
     if run["answer"] is None:
         run["error"] = (err or "no result event")[-400:]
+    elif run.get("is_error") or "usage_limit_reached" in out:
+        # the AGENT failed (e.g. its own usage limit): not a measurement of IAN
+        run["error"], run["invalid"] = f"agent error: {run['answer'][:160]}", True
     return run
 
 
@@ -231,6 +234,9 @@ def main() -> None:
                     f.write(json.dumps(r, ensure_ascii=False) + "\n")
                 print(f"    {r['wall_s']} s, ian_calls={r['ian_calls']}, "
                       f"error={r['error'] and r['error'][:80]}", flush=True)
+            if any(pair[c].get("invalid") or pair[c].get("error") for c in pair):
+                print("    pair skipped: a run failed for reasons outside IAN", flush=True)
+                continue
             if not args.no_judge:
                 v = judge(tasks[tid], pair["baseline"].get("answer") or "",
                           pair["ian"].get("answer") or "", args.model, empty)
