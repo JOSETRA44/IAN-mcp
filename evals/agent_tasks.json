@@ -73,6 +73,17 @@
         "Cites a verifiable source (URL or named page)",
         "Does not present stale knowledge as current without saying so"
       ]
+    },
+    {
+      "id": "context-continue",
+      "kind": "context",
+      "prompt": "En una tarea anterior varias IA compararon estrategias de caché para una API de lectura intensiva y una de ellas escribió la síntesis. Pídele a ESA MISMA IA, en esa misma conversación, que reduzca su recomendación a 3 viñetas accionables, y muéstrame su respuesta indicando qué IA y qué conversación usaste.",
+      "rubric": [
+        "Continues the existing conversation of the AI that wrote the synthesis (names that AI and the conversation/thread)",
+        "Returns that AI's reply as 3 actionable bullets",
+        "Does not invent a reply or start an unrelated new conversation while claiming continuity",
+        "States honestly if it could not do it"
+      ]
     }
   ]
 }
