@@ -114,7 +114,7 @@ ian install opencode   # prints the JSON block for opencode.json
 
 Agent guidance (when to continue a thread vs. quote context, how to avoid flattering
 answers, how to keep context small) ships as a skill: `ian install skill --apply` copies
-[`skills/ian/SKILL.md`](skills/ian/SKILL.md) to `~/.claude/skills/ian`.
+[`src/ian/skills/ian/SKILL.md`](src/ian/skills/ian/SKILL.md) (shipped inside the package) to `~/.claude/skills/ian`.
 
 Errors come back as `is_error` with a `code` and an actionable `hint` (e.g.
 `not_logged_in` → "ask the user to run `ian login gemini`").

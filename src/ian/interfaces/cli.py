@@ -348,23 +348,26 @@ def install(client: Annotated[str, typer.Argument(
             apply: Annotated[bool, typer.Option(help="Run the command instead of "
                                                      "printing it.")] = False) -> None:
     """Register IAN as an MCP server in an agent CLI."""
-    exe = shutil.which("ian") or f"{sys.executable} -m ian"
+    server = mcp_command()
     cmds = {
-        "claude": ["claude", "mcp", "add", "-s", "user", "ian", "--", exe, "mcp"],
-        "codex": ["codex", "mcp", "add", "ian", "--", exe, "mcp"],
-        "gemini": ["gemini", "mcp", "add", "ian", exe, "mcp"],
+        "claude": ["claude", "mcp", "add", "-s", "user", "ian", "--", *server],
+        "codex": ["codex", "mcp", "add", "ian", "--", *server],
+        "gemini": ["gemini", "mcp", "add", "ian", *server],
     }
     if client == "skill":
-        src = Path(__file__).resolve().parents[3] / "skills" / "ian"
+        from importlib.resources import files
+
+        skill = files("ian") / "skills" / "ian" / "SKILL.md"  # shipped inside the package
         dst = Path.home() / ".claude" / "skills" / "ian"
         if not apply:
-            typer.echo(f"copy {src} -> {dst}   (re-run with --apply to do it)")
+            typer.echo(f"copy the IAN skill -> {dst}   (re-run with --apply to do it)")
             return
-        shutil.copytree(src, dst, dirs_exist_ok=True)
+        dst.mkdir(parents=True, exist_ok=True)
+        (dst / "SKILL.md").write_text(skill.read_text(encoding="utf-8"), encoding="utf-8")
         typer.echo(f"installed skill at {dst}")
         return
     if client == "opencode":
-        typer.echo(json.dumps({"mcp": {"ian": {"type": "local", "command": [exe, "mcp"]}}},
+        typer.echo(json.dumps({"mcp": {"ian": {"type": "local", "command": server}}},
                               indent=2))
         typer.echo("↑ merge into ~/.config/opencode/opencode.json")
         return
@@ -375,6 +378,24 @@ def install(client: Annotated[str, typer.Argument(
 
         raise typer.Exit(subprocess.call(cmds[client]))
     typer.echo(" ".join(f'"{c}"' if " " in c else c for c in cmds[client]))
+
+
+def mcp_command() -> list[str]:
+    """How an agent should start IAN's MCP server, durably, on this machine.
+
+    - run through `uvx` (ephemeral environment in uv's cache): that path disappears, so
+      register `uvx --from ian-mcp ian mcp`;
+    - installed (`pip`, `pipx`, `uv tool`): the `ian` executable on PATH;
+    - otherwise this interpreter, as separate arguments.
+    """
+    exe = shutil.which("ian")
+    here = sys.executable.replace("\\", "/").lower()
+    in_uv_cache = any(m in here for m in ("/.cache/uv/", "/uv/cache/", "/archive-v0/"))
+    if in_uv_cache and shutil.which("uvx"):
+        return ["uvx", "--from", "ian-mcp", "ian", "mcp"]
+    if exe:
+        return [exe, "mcp"]
+    return [sys.executable, "-m", "ian", "mcp"]
 
 
 def main() -> None:

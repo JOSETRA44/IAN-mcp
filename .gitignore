@@ -11,3 +11,7 @@ profiles/
 cookies*.json
 auth.json
 evals/results/
+
+# third-party design reference of unknown licence: kept locally, never published
+styles.txt
+tools/.linux_*.sh
