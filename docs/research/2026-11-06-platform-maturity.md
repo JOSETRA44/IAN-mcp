@@ -403,3 +403,19 @@ Read from the vendors' docs (not search snippets): [Langfuse annotation queues](
 
 `tools/ui_check.py` now asserts 17 interactions, including the diff dialog and the
 shortcuts guide.
+
+## 16. Continuity task (partial, n = 2)
+
+New task kind `context-continue`: ask the same AI that wrote an earlier synthesis to
+continue in that same conversation. The run was stopped by the host (system low on
+memory) after 2 complete pairs; it was not restarted automatically.
+
+| Cond. | wall s | IAN calls | Judge | Rubric |
+|---|---|---|---|---|
+| baseline | ≈ 53 | – | 0/2 | 4/8 (honest "could not") |
+| ian | ≈ 30 | 3–4 (`ian_task`, `ian_context`, `ian_ask`) | **2/2** | 7/8 |
+
+With IAN the agent located the IAN task, identified the AI that wrote the synthesis
+(Claude.ai), continued **that** conversation (`claude:3aebc1c5…`) and returned the bullets;
+without it, it searched files for ~53 s and said it could not. Too small to conclude;
+re-run with `tools/eval_agents.py --tasks context-continue --repeat 5` when memory allows.
