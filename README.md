@@ -1,3 +1,5 @@
+<img width="1600" height="500" alt="IAN MCP" src="https://github.com/user-attachments/assets/6cc212c2-c756-4f5c-b70a-451dc93d35d4" />
+
 # IAN — web AI sessions as tools for terminal agents
 
 <!-- mcp-name: io.github.JOSETRA44/ian-mcp -->
