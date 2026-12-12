@@ -23,6 +23,26 @@ All notable changes. Versions follow [SemVer](https://semver.org/); dates are UT
 - Packaging: `ian.__version__` and the MCP server's announced version come from the
   package metadata (were 0.1.0 / hard-coded); `uv.lock` matches 0.2.0; `typer>=0.15.4`
   (earlier 0.15.x crash with current click).
+- Background jobs started from MCP were recorded as `cli` turns once a worker ran them
+  (the work order dropped the trace), skewing `ian metrics` and the turn log.
+- A worker that died before writing its result (OOM, `kill -9`) stayed a zombie child of
+  the MCP/UI process, so its job read `running` forever instead of `interrupted`. Exited
+  child workers are now reaped when their liveness is checked (POSIX).
+- With `IAN_TASKS_INPROCESS=1`, cancelling a job from another process sent SIGTERM to the
+  process that started it — another agent's `ian mcp` or the web UI. Only dedicated
+  `ian worker` processes are signalled now (new `worker` column in the jobs table, added
+  automatically to existing databases).
+- `ian_job` returned results whole (a deep research report could flood the agent's
+  context); it now clips like `ian_ask`, accepts `response_format` and reports `cached_at`
+  when the answer came from the cache.
+- Task errors carried misleading codes and no hint: a missing task or a bad verdict came
+  back as `conversation_not_found`, an empty assignment list as `unknown_provider`. New
+  typed errors `not_found`, `bad_request` and `not_ready`, each with a hint.
+- The offline `fake` provider reused `fake:c1`, `fake:c2`… in every process, so worker
+  turns merged unrelated threads in the local index.
+
+### Added
+- `ian jobs <job_id> --cancel` stops a background job from the terminal.
 
 ### Changed
 - CI: actions pinned by commit SHA, `uv sync --locked`, a lowest-dependency job, a

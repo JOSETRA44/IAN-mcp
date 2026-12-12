@@ -20,7 +20,7 @@ from pydantic import Field
 
 from ian import __version__
 from ian.container import context, deliberation, jobs, metrics, service, tasks
-from ian.domain.errors import IanError
+from ian.domain.errors import BadRequest, IanError
 from ian.domain.models import AskRequest, Attachment, Trace
 from ian.infrastructure.security.redact import redact
 
@@ -229,8 +229,10 @@ async def ian_catalog(
 async def ian_job(
     job_id: Annotated[str | None, Field(description="Omit to list recent jobs.")] = None,
     action: Literal["status", "cancel"] = "status",
+    response_format: Literal["concise", "detailed"] = "concise",
 ) -> dict[str, Any]:
-    """Status/result of a background ian_ask, or cancel it."""
+    """Status/result of a background ian_ask, or cancel it. Long results are clipped like
+    ian_ask's (truncated=true); response_format="detailed" returns up to 60k chars."""
     runner = jobs()
     if job_id is None:
         return {"jobs": [{"job_id": j.id, "provider": j.provider, "status": j.status,
@@ -245,6 +247,13 @@ async def ian_job(
     if job.result:
         out["result"] = {k: job.result.get(k) for k in ("text", "conversation_id", "url",
                                                          "model", "applied", "artifacts")}
+        text, truncated = _clip(job.result.get("text") or "", response_format)
+        out["result"]["text"] = text
+        if truncated:
+            out["result"]["truncated"] = True
+        if job.result.get("cached_at"):  # served from IAN's answer cache, as in ian_ask
+            out["result"]["cached_at"] = datetime.fromtimestamp(
+                job.result["cached_at"]).isoformat(timespec="seconds")
     if job.error:
         out["error"] = job.error
     return out
@@ -354,7 +363,8 @@ async def ian_task(
                                for w in ts.workspaces()]}
     if action == "list":
         if not workspace_id:
-            raise ToolError(json.dumps({"code": "bad_request", "message": "workspace_id"}))
+            raise BadRequest("workspace_id is required for list.",
+                             hint="action='workspaces' lists them.")
         return {"tasks": [{"task_id": t.id, "title": t.title, "status": t.status}
                           for t in ts.repo.tasks(workspace_id)]}
     if action == "create":
@@ -371,7 +381,8 @@ async def ian_task(
         task = ts.create_task(ws_id, title or "", brief or "", specs, tuple(context_from or ()))
         task = ts.run(task.id, origin="mcp")
     elif not task_id:
-        raise ToolError(json.dumps({"code": "bad_request", "message": "task_id is required"}))
+        raise BadRequest(f"task_id is required for {action}.",
+                         hint="action='list' with a workspace_id lists tasks.")
     elif action == "run":
         task = ts.run(task_id, origin="mcp")
     elif action == "rerun":

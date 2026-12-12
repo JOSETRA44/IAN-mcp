@@ -85,7 +85,8 @@ def test_metrics_verdict_archive_delete_over_http(client):
 def test_errors_are_json_with_hint(client):
     r = client.post("/api/tasks", json={"workspace_id": "ws_nope", "brief": "x",
                                         "assignments": [{"provider": "fake"}]})
-    assert r.status_code == 400 and r.json()["error"]["code"] == "conversation_not_found"
+    assert r.status_code == 400 and r.json()["error"]["code"] == "not_found"
+    assert r.json()["error"]["hint"]
 
 
 def test_artifact_path_traversal_blocked(client):

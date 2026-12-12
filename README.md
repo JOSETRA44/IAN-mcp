@@ -91,6 +91,7 @@ ian ask claude "Latest Python release?" -t web_search --json   # see "applied"
 ian ask chatgpt "Describe this" -f photo.png -a g-gFt1ghYJl     # file + a GPT
 ian consult -p gemini -p claude -p chatgpt "Review this idea: ..."
 ian jobs                              # background jobs started from MCP
+ian jobs job_... --cancel             # stop one (e.g. a deep research you no longer need)
 ian status                            # probe stored sessions
 ```
 
@@ -144,7 +145,7 @@ ian install opencode   # prints the JSON block for opencode.json
 |---|---|
 | `ian_ask` | prompt a web AI with `model`, `reasoning`, `tools` (web_search, deep_research, image_generation), `assistant`, `project`, `files`; continue with `conversation_id`; `background` → job; identical plain questions are served from a 6 h cache (`cached_at`), `fresh=true` resends |
 | `ian_catalog` | the account's live models (+ reasoning levels and tools each accepts), plan, assistants, projects — compact by default, `detailed=true` for labels/notes/everything |
-| `ian_job` | status / result / cancel of background asks (deep research is always background) |
+| `ian_job` | status / result / cancel of background asks (deep research is always background); long results are clipped like `ian_ask`'s (`truncated`, `response_format="detailed"` for up to 60k chars) and cache hits say `cached_at` |
 | `ian_task` | the same persistent multi-AI tasks the web UI shows: create (several approaches), run, rerun one, status, continue, review, synthesize, judge (record which answer the agent used) |
 | `ian_context` | search the user's past chats across providers (read-only) → ranked, budgeted snippets with provenance; or relevant excerpts of one chat; no arguments → IAN's recent threads |
 | `ian_consult` | independent (blind, neutral, structured) opinions; `mode="debate"` adds an anonymised critique round |
@@ -155,7 +156,9 @@ answers, how to keep context small) ships as a skill: `ian install skill --apply
 [`src/ian/skills/ian/SKILL.md`](https://github.com/JOSETRA44/IAN-mcp/blob/main/src/ian/skills/ian/SKILL.md) (shipped inside the package) to `~/.claude/skills/ian`.
 
 Errors come back as `is_error` with a `code` and an actionable `hint` (e.g.
-`not_logged_in` → "ask the user to run `ian login gemini`").
+`not_logged_in` → "ask the user to run `ian login gemini`"). Task/workspace ids IAN does not
+know are `not_found`, wrong arguments `bad_request`, and an action asked for too early (still
+running, nothing finished yet) `not_ready`.
 
 ## Architecture (Clean Architecture)
 ```

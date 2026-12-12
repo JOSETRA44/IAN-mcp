@@ -78,7 +78,9 @@ rather than retrying blindly.
 ## 5. Long work
 
 `deep_research` (and anything you start with `background=true`) returns a `job_id`
-immediately; poll `ian_job(job_id)` occasionally rather than in a tight loop. For
+immediately; poll `ian_job(job_id)` occasionally rather than in a tight loop. A long
+result comes back clipped (`truncated: true`); ask for `response_format="detailed"` only if
+you need the rest. For
 ChatGPT, deep research runs in its own app: IAN confirms it started and gives the
 conversation URL, but the report itself stays in ChatGPT's panel (`report_in_text:
 false`) — tell the user where to read it instead of presenting the start message as the
@@ -97,6 +99,9 @@ and continuations are never cached.
 `not_logged_in` / `needs_user`: ask the user to run the `ian login <provider>` command
 from the hint; you cannot sign in for them. `challenge`: the site wants a human check in
 a normal browser. `quota_exhausted`: try another provider or wait — if the message says "IAN did not send", IAN is protecting the account during a cool-down after a rate limit; do not force it with `fresh=true` unless the user asks.
+
+Task errors: `not_found` (wrong id — list first), `bad_request` (fix the arguments, do not
+retry unchanged), `not_ready` (still running or nothing finished yet — wait, then retry).
 
 ## Quick reference
 
