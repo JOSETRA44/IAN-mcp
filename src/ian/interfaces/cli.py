@@ -254,11 +254,24 @@ def conversations(provider: Annotated[str | None, typer.Argument()] = None,
 
 
 @app.command()
-def jobs(job_id: Annotated[str | None, typer.Argument()] = None) -> None:
-    """Background jobs started by an MCP client (status / result)."""
+def jobs(job_id: Annotated[str | None, typer.Argument()] = None,
+         cancel: Annotated[bool, typer.Option(
+             "--cancel", help="Stop this job's worker (e.g. a deep research you no longer "
+                              "need).")] = False) -> None:
+    """Background jobs started by an MCP client (status / result / cancel)."""
     from ian.container import jobs as runner
 
     store = runner().store
+    if cancel:
+        if not job_id:
+            raise typer.BadParameter("--cancel needs a job id")
+        if not runner().cancel(job_id):
+            job = store.get(job_id)
+            typer.secho(f"Not cancelled: {job.status if job else 'no such job'}.",
+                        fg="yellow", err=True)
+            raise typer.Exit(1)
+        typer.echo(f"Cancelled {job_id}.")
+        return
     if job_id:
         job = store.get(job_id)
         from dataclasses import asdict

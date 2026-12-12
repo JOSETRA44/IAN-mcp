@@ -3,7 +3,7 @@ import pytest
 from ian.application.registry import ProviderRegistry
 from ian.application.service import IanService
 from ian.application.tasks import AssignmentSpec, TaskService
-from ian.domain.errors import ConversationNotFound, UnknownProvider
+from ian.domain.errors import BadRequest, NotFound, NotReady, UnknownProvider
 from ian.domain.models import Assignment, Credentials, Task
 from ian.infrastructure.persistence.sqlite_repo import SqliteConversationRepo
 from ian.infrastructure.persistence.workspace_repo import SqliteWorkspaceRepo
@@ -40,7 +40,7 @@ async def test_full_task_flow_with_trace(ts):
 
     service.cross_review(task.id)
     # synthesizing while reviews run would mix versions: it is refused until they finish
-    with pytest.raises(ConversationNotFound):
+    with pytest.raises(NotReady):
         service.synthesize(task.id, "fake")
     await service.wait(task.id, timeout=10)
     service.synthesize(task.id, "fake")
@@ -68,11 +68,32 @@ async def test_workspace_is_shared_through_the_store(ts, tmp_path):
 
 def test_validation(ts):
     service, _ = ts
-    with pytest.raises(ConversationNotFound):
+    with pytest.raises(NotFound):
         service.create_task("ws_nope", "t", "b", [AssignmentSpec("fake")])
     ws = service.create_workspace("w")
     with pytest.raises(UnknownProvider):
         service.create_task(ws.id, "t", "b", [AssignmentSpec("nope")])
+
+
+def test_task_errors_are_typed_with_hints(ts):
+    """Agents key on `code`: a missing task must not read as a missing conversation, nor
+    an empty assignment list as an unknown provider (regression)."""
+    service, _ = ts
+    ws = service.create_workspace("w")
+    with pytest.raises(BadRequest) as empty:
+        service.create_task(ws.id, "t", "b", [])
+    with pytest.raises(NotFound) as task:
+        service.get("task_nope")
+    t = service.create_task(ws.id, "t", "b", [AssignmentSpec("fake")])
+    with pytest.raises(NotFound) as asg:
+        service.continue_assignment(t.id, "asg_nope", "x")
+    with pytest.raises(NotReady) as early:
+        service.continue_assignment(t.id, t.assignments[0].id, "x")
+    with pytest.raises(NotReady):
+        service.cross_review(t.id)
+    codes = [e.value.code for e in (empty, task, asg, early)]
+    assert codes == ["bad_request", "not_found", "not_found", "not_ready"]
+    assert all(e.value.hint for e in (empty, task, asg, early))
 
 
 def test_running_assignment_of_dead_process_is_interrupted(ts):
@@ -111,7 +132,7 @@ async def test_verdicts_archive_delete(ts):
     service.judge(task.id, a, "preferred")
     t = service.judge(task.id, b, "preferred")  # preferred is exclusive
     assert [x.verdict for x in t.assignments] == ["useful", "preferred"]
-    with pytest.raises(ConversationNotFound):
+    with pytest.raises(BadRequest):
         service.judge(task.id, a, "great")
     assert sorted(v for _, _, v, _ in repo.verdicts_since(0)) == ["preferred", "useful"]
     assert service.judge(task.id, a, "wrong", by="mcp").assignments[0].verdict_by == "mcp"

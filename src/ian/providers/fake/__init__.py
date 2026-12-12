@@ -6,6 +6,7 @@ conversations, recovery policy) without touching the network.
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 from ian.domain.errors import SessionStale
@@ -48,7 +49,9 @@ class FakeAdapter:
         if self.calls <= self.fail_first:
             raise SessionStale("fake stale session", provider="fake")
         turn = (conversation.state.get("turn", 0) if conversation else 0) + 1
-        native = conversation.id.split(":", 1)[1] if conversation else f"c{self.calls}"
+        # Unique per thread, like a real service: a per-process counter made every
+        # `ian worker` start again at "c1" and merge unrelated threads in the index.
+        native = conversation.id.split(":", 1)[1] if conversation else f"c{uuid.uuid4().hex[:8]}"
         result = AskResult(provider="fake", text=f"echo#{turn}: {request.prompt}",
                            conversation_id=f"fake:{native}")
         return result, {"turn": turn}

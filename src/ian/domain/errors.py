@@ -118,3 +118,21 @@ class UpstreamError(IanError):
 
 class ConversationNotFound(IanError):
     code = "conversation_not_found"
+
+
+class NotFound(IanError):
+    """A task, workspace or assignment id IAN does not know."""
+
+    code = "not_found"
+
+
+class BadRequest(IanError):
+    """The arguments themselves are wrong; retrying unchanged cannot work."""
+
+    code = "bad_request"
+
+
+class NotReady(IanError):
+    """Valid request, wrong moment: the target is still running or not finished yet."""
+
+    code = "not_ready"

@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from ian.domain.errors import IanError
-from ian.domain.models import AskRequest, AskResult, Attachment
+from ian.domain.models import AskRequest, AskResult, Attachment, Trace
 from ian.domain.redaction import redact
 
 
@@ -38,6 +38,10 @@ class Job:
     pid: int = 0
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
+    # True when `pid` is a dedicated `ian worker` that runs only this job. Otherwise `pid` is
+    # the process that started it (IAN_TASKS_INPROCESS=1): an agent's `ian mcp` or the UI,
+    # which must never be signalled from another process.
+    worker: bool = False
 
 
 class JobRepo(Protocol):
@@ -55,7 +59,10 @@ def request_to_dict(r: AskRequest) -> dict[str, Any]:
     return {"provider": r.provider, "prompt": r.prompt, "account": r.account,
             "conversation_id": r.conversation_id, "files": [str(f.path) for f in r.files],
             "model": r.model, "reasoning": r.reasoning, "tools": list(r.tools),
-            "assistant": r.assistant, "project": r.project, "fresh": r.fresh}
+            "assistant": r.assistant, "project": r.project, "fresh": r.fresh,
+            # Without the trace, a worker records the turn as a plain `cli` ask and the
+            # metrics/turn log lose which interface (and task) started it.
+            "trace": asdict(r.trace) if r.trace else None}
 
 
 def request_from_dict(d: dict[str, Any]) -> AskRequest:
@@ -64,7 +71,8 @@ def request_from_dict(d: dict[str, Any]) -> AskRequest:
                       files=tuple(Attachment(Path(f)) for f in d.get("files") or ()),
                       model=d.get("model"), reasoning=d.get("reasoning"),
                       tools=tuple(d.get("tools") or ()), assistant=d.get("assistant"),
-                      project=d.get("project"), fresh=bool(d.get("fresh")))
+                      project=d.get("project"), fresh=bool(d.get("fresh")),
+                      trace=Trace(**d["trace"]) if d.get("trace") else None)
 
 
 def result_to_dict(r: AskResult) -> dict[str, Any]:
@@ -96,7 +104,7 @@ class JobRunner:
                      "job_id": job.id, "request": request_to_dict(request)}
             self.store.save(job)
             self.orders.save_orders([order])
-            job.pid = self.spawner([order["id"]])
+            job.pid, job.worker = self.spawner([order["id"]]), True
             self.store.save(job)
             return job
         self.store.save(job)
@@ -109,7 +117,7 @@ class JobRunner:
             job = self.store.get(o["job_id"])
             if job is None or job.status != "running":
                 return
-            job.pid = os.getpid()
+            job.pid, job.worker = os.getpid(), True
             self.store.save(job)
             await self._run(job, request_from_dict(o["request"]))
         try:
@@ -140,8 +148,9 @@ class JobRunner:
             task.cancel()
             return True
         job = self.store.get(job_id)  # running in a worker: that worker runs only this job
-        if job is None or job.status != "running" or not job.pid or job.pid == os.getpid():
-            return False
+        if (job is None or job.status != "running" or not job.worker or not job.pid
+                or job.pid == os.getpid()):
+            return False  # a job running inside another agent's process cannot be reached
         with contextlib.suppress(OSError):  # already gone: recorded as cancelled anyway
             os.kill(job.pid, signal.SIGTERM)
         job.status, job.updated_at = "cancelled", time.time()

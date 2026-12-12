@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ian.application.ports import WorkspaceRepo
-from ian.domain.errors import ConversationNotFound, IanError, UnknownProvider
+from ian.domain.errors import BadRequest, IanError, NotFound, NotReady
 from ian.domain.models import AskRequest, Assignment, Task, Trace, Workspace
 from ian.domain.redaction import redact
 
@@ -110,11 +110,13 @@ class TaskService:
                     specs: list[AssignmentSpec],
                     context_from: tuple[str, ...] = ()) -> Task:
         if self.repo.workspace(workspace_id) is None:
-            raise ConversationNotFound(f"No workspace {workspace_id}.")
+            raise NotFound(f"No workspace {workspace_id}.",
+                           hint="List workspaces first, or create one by name.")
         for spec in specs:
             self.svc.registry.get(spec.provider)  # UnknownProvider with the valid list
         if not specs:
-            raise UnknownProvider("A task needs at least one assignment.")
+            raise BadRequest("A task needs at least one assignment.",
+                             hint="Give one {provider, approach} per AI that should work on it.")
         now = time.time()
         task = Task(id=_new_id("task"), workspace_id=workspace_id,
                     title=title.strip() or brief.strip()[:60], brief=brief.strip(),
@@ -129,7 +131,7 @@ class TaskService:
     def get(self, task_id: str) -> Task:
         task = self.repo.task(task_id)
         if task is None:
-            raise ConversationNotFound(f"No task {task_id}.")
+            raise NotFound(f"No task {task_id}.", hint="List the workspace's tasks for valid ids.")
         return task
 
     def run(self, task_id: str, origin: str = "ui") -> Task:
@@ -145,7 +147,8 @@ class TaskService:
         task = self.get(task_id)
         a = self._assignment(task, assignment_id)
         if a.status == "running":
-            raise ConversationNotFound("This assignment is already running.")
+            raise NotReady("This assignment is already running.",
+                           hint="Wait for it to finish, then rerun if needed.")
         return self._dispatch(task_id, [self._order(task.id, a.id, self._run_prompt(task, a),
                                                     None, "task", origin, "rerun")])
 
@@ -155,7 +158,7 @@ class TaskService:
               by: str = "ui") -> Task:
         """Record a human judgement of one result. `preferred` is exclusive per task."""
         if verdict is not None and verdict not in self.VERDICTS:
-            raise ConversationNotFound(f"Verdict must be one of {', '.join(self.VERDICTS)}.")
+            raise BadRequest(f"Verdict must be one of {', '.join(self.VERDICTS)}.")
         task = self.get(task_id)
         target = self._assignment(task, assignment_id)
         if verdict == "preferred":
@@ -179,7 +182,7 @@ class TaskService:
     def delete(self, task_id: str) -> None:
         task = self.get(task_id)
         if task.status == "running" or (task.synthesis or {}).get("status") == "running":
-            raise ConversationNotFound("The task is still running; wait or archive it.")
+            raise NotReady("The task is still running.", hint="Wait for it, or archive it.")
         self.repo.delete_task(task_id)
 
     def continue_assignment(self, task_id: str, assignment_id: str, prompt: str,
@@ -187,7 +190,7 @@ class TaskService:
         task = self.get(task_id)
         a = self._assignment(task, assignment_id)
         if not a.conversation_id:
-            raise ConversationNotFound("This assignment has no conversation yet; run it first.")
+            raise NotReady("This assignment has no conversation yet.", hint="Run it first.")
         return self._dispatch(task_id, [self._order(task.id, a.id, prompt, a.conversation_id,
                                                     "task:continue", origin, "continue")])
 
@@ -195,7 +198,8 @@ class TaskService:
         task = self.get(task_id)
         done = [a for a in task.assignments if a.status == "done" and a.conversation_id]
         if len(done) < 2:
-            raise ConversationNotFound("Cross-review needs at least two finished assignments.")
+            raise NotReady("Cross-review needs at least two finished assignments.",
+                           hint="Wait until two or more assignments are done.")
         orders = []
         for a in done:
             others = "\n\n".join(f"### Approach: {o.approach}\n{_clip(o.result)}"
@@ -208,7 +212,8 @@ class TaskService:
         task = self.get(task_id)
         done = [a for a in task.assignments if a.status == "done"]
         if not done:
-            raise ConversationNotFound("Nothing to synthesize yet: no finished assignment.")
+            raise NotReady("Nothing to synthesize yet: no finished assignment.",
+                           hint="Wait until at least one assignment is done.")
         self.svc.registry.get(provider)
         results = "\n\n".join(f"### Approach: {a.approach}\n{_clip(a.result)}" for a in done)
         prompt = SYNTHESIS_PROMPT.format(brief=task.brief, results=results)
@@ -272,7 +277,8 @@ class TaskService:
         for a in task.assignments:
             if a.id == assignment_id:
                 return a
-        raise ConversationNotFound(f"No assignment {assignment_id} in {task.id}.")
+        raise NotFound(f"No assignment {assignment_id} in {task.id}.",
+                       hint="The task's status lists its assignment ids.")
 
     @staticmethod
     def _order(task_id: str, assignment_id: str, prompt: str, conversation_id: str | None,
