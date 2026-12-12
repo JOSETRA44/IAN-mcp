@@ -1,36 +1,69 @@
 name: Release
+# Runs only when a maintainer pushes a `v*` tag. Before the first run: configure the PyPI
+# trusted publisher (project ian-mcp, workflow release.yml, environment pypi).
 on:
   push:
     tags: ["v*"]
 
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  UV_VERSION: "0.13.14"
+  MCP_PUBLISHER_VERSION: "1.8.26"
+  # sha256 of mcp-publisher_linux_amd64.tar.gz from the registry's v1.8.26 release
+  MCP_PUBLISHER_SHA256: "0236fbded8db89b856ac1497158895350e29343e57d6106647ee30cd570af2e6"
+
 jobs:
   pypi:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     environment: pypi
     permissions:
       id-token: write   # PyPI trusted publishing (configure the publisher on pypi.org first)
       contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.12"
       - name: Version tag matches pyproject and server.json
         run: |
           V="${GITHUB_REF_NAME#v}"
           grep -q "^version = \"$V\"" pyproject.toml
-          grep -q "\"version\": \"$V\"" server.json
+          test "$(jq -r .version server.json)" = "$V"
+          test "$(jq -r '.packages[0].version' server.json)" = "$V"
+      - name: Offline suite (includes the release-coherence tests)
+        run: |
+          uv sync --locked
+          uv run --locked pytest -q
       - run: uv build
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      - name: The README on PyPI will carry the mcp-name marker the registry verifies
+        run: |
+          unzip -p dist/*.whl '*/METADATA' | grep -qF "mcp-name: $(jq -r .name server.json)"
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
 
   mcp-registry:
     needs: pypi
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       id-token: write   # GitHub OIDC login for io.github.* names
       contents: read
     steps:
-      - uses: actions/checkout@v4
-      - name: Install mcp-publisher
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install mcp-publisher (pinned, checksum-verified)
         run: |
-          curl -L "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" | tar xz mcp-publisher
+          curl -fsSL -o mcp-publisher.tar.gz "https://github.com/modelcontextprotocol/registry/releases/download/v${MCP_PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz"
+          echo "${MCP_PUBLISHER_SHA256}  mcp-publisher.tar.gz" | sha256sum -c -
+          tar xzf mcp-publisher.tar.gz mcp-publisher
       - run: ./mcp-publisher login github-oidc
       - run: ./mcp-publisher publish

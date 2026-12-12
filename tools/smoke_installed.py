@@ -2,7 +2,8 @@
 
 Uses the offline `fake` provider in a throw-away IAN_HOME and checks, as a user would:
 CLI, vault without an OS keyring, a real MCP stdio session (handshake, tools, ask,
-continue, typed error), a task run by a detached worker, and the web UI's API.
+continue, typed error), the `ian-mcp` executable MCP registries launch (`uvx ian-mcp`),
+a task run by a detached worker, and the web UI's API (incl. its loopback-only Host rule).
 Usage: python tools/smoke_installed.py   (exit 0 = all good)
 """
 
@@ -26,6 +27,7 @@ HOME = Path(tempfile.mkdtemp(prefix="ian-smoke-"))
 os.environ.update(IAN_HOME=str(HOME), IAN_ENABLE_FAKE="1",
                   IAN_VAULT_KEY=base64.b64encode(os.urandom(32)).decode())
 IAN = shutil.which("ian") or sys.exit("`ian` is not on PATH: install the package first")
+IAN_MCP = shutil.which("ian-mcp") or sys.exit("`ian-mcp` is not on PATH")
 ok = 0
 
 
@@ -67,6 +69,22 @@ async def mcp_session() -> None:
         check("health measured from the turns just made", fake["health"]["health"] == "ok")
 
 
+async def registry_entrypoint() -> None:
+    """What server.json declares: the `ian-mcp` script on stdio, announcing its version."""
+    from importlib.metadata import version
+
+    from mcp.client.session import ClientSession
+    from mcp.client.stdio import StdioServerParameters, stdio_client
+
+    params = StdioServerParameters(command=IAN_MCP, args=[], env=dict(os.environ))
+    async with stdio_client(params) as (r, w), ClientSession(r, w) as s:
+        init = await s.initialize()
+        tools = {t.name for t in (await s.list_tools()).tools}
+        check("`ian-mcp` handshake (registry entry point) reports the package version",
+              init.server_info.name == "ian" and init.server_info.version == version("ian-mcp")
+              and "ian_ask" in tools, f"{init.server_info} {tools}")
+
+
 def main() -> None:
     print(f"IAN smoke test · python {sys.version.split()[0]} · {sys.platform}")
     r = run("--help")
@@ -80,6 +98,7 @@ def main() -> None:
     r = run("ask", "fake", "desde la CLI", "--json")
     check("ian ask (CLI)", r.returncode == 0 and "echo#1" in r.stdout, r.stderr[-300:])
     asyncio.run(mcp_session())
+    asyncio.run(registry_entrypoint())
     r = subprocess.run([IAN, "install", "skill", "--apply"], capture_output=True, text=True,
                        encoding="utf-8", timeout=60, env={**os.environ, "HOME": str(HOME),
                                                          "USERPROFILE": str(HOME)})
@@ -104,13 +123,15 @@ def main() -> None:
     while time.time() < deadline and ts.get(task.id).status != "done":
         time.sleep(0.3)
     check("worker finished the task", ts.get(task.id).status == "done")
-    with TestClient(create_app()) as c:
+    with TestClient(create_app(), base_url="http://127.0.0.1:8765") as c:
         page = c.get("/")
         check("web UI served (static files packaged)",
               page.status_code == 200 and TOKEN in page.text
               and c.get("/static/app.js").status_code == 200)
         check("web API with token", c.get("/api/state", headers={"x-ian-token": TOKEN})
               .status_code == 200)
+        check("web UI refuses a non-loopback Host (DNS rebinding)",
+              c.get("/", headers={"host": "attacker.example:8765"}).status_code == 400)
     print(f"{ok} checks passed")
     shutil.rmtree(HOME, ignore_errors=True)
 

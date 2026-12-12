@@ -30,6 +30,7 @@ from typing import Any
 from ian.application.ports import WorkspaceRepo
 from ian.domain.errors import ConversationNotFound, IanError, UnknownProvider
 from ian.domain.models import AskRequest, Assignment, Task, Trace, Workspace
+from ian.domain.redaction import redact
 
 APPROACH_PROMPT = """You are one of several AIs working on the same task independently, each
 assigned a DIFFERENT approach. The value of this exercise is the diversity of angles, so
@@ -360,7 +361,7 @@ class TaskService:
         except Exception as exc:  # recorded, never lost
             await self._update(task_id, assignment_id, status="failed",
                                error={"code": "internal",
-                                      "message": f"{type(exc).__name__}: {exc}"},
+                                      "message": redact(f"{type(exc).__name__}: {exc}")},
                                finished_at=time.time())
 
     async def _synthesis(self, task_id: str, provider: str, prompt: str, origin: str) -> None:
@@ -372,7 +373,7 @@ class TaskService:
         except IanError as exc:
             outcome = {"status": "failed", "error": exc.to_dict()}
         except Exception as exc:  # recorded, never lost
-            outcome = {"status": "failed", "error": {"code": "internal",
-                                                     "message": f"{type(exc).__name__}: {exc}"}}
+            outcome = {"status": "failed", "error": {
+                "code": "internal", "message": redact(f"{type(exc).__name__}: {exc}")}}
         current = self.get(task_id).synthesis or {}
         self.repo.save_synthesis(task_id, {**current, **outcome, "finished_at": time.time()})

@@ -18,7 +18,10 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from ian.domain.errors import drift_guard
 from ian.domain.models import ModelOption
+
+_guard = drift_guard("Claude.ai")
 
 BASE = "https://claude.ai"
 ROOT_PARENT = "00000000-0000-4000-8000-000000000000"
@@ -34,6 +37,7 @@ class SseReply:
     blocks: list[str] = field(default_factory=list)  # e.g. thinking, tool_use:web_search
 
 
+@_guard
 def pick_org(orgs: Any) -> str | None:
     if not isinstance(orgs, list):
         return None
@@ -62,6 +66,7 @@ def completion_body(prompt: str, parent: str, timezone: str, *, model: str | Non
     return body
 
 
+@_guard
 def parse_sse(raw: str) -> SseReply:
     out = SseReply()
     parts: list[str] = []
@@ -96,6 +101,7 @@ def parse_sse(raw: str) -> SseReply:
     return out
 
 
+@_guard
 def error_from_json(body: str) -> tuple[str | None, str, dict[str, Any]]:
     """(type, message, details) from Claude's JSON error envelope, if it is one."""
     try:
@@ -117,6 +123,7 @@ def error_from_json(body: str) -> tuple[str | None, str, dict[str, Any]]:
     return err.get("type"), message, details
 
 
+@_guard
 def parse_bootstrap(data: dict[str, Any]) -> tuple[str | None, list[ModelOption], list[str]]:
     """(plan tier, models, account tools) from GET /api/bootstrap (observed 2026-11-05)."""
     memberships = (data.get("account") or {}).get("memberships") or [{}]

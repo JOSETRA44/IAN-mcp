@@ -5,7 +5,7 @@ description = "Use your logged-in web AI sessions (Gemini, ChatGPT, Claude.ai, .
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-authors = [{ name = "JOSETRA44" }]
+authors = [{ name = "José Gabriel Huanaco Muñoz" }]  # GitHub: @JOSETRA44
 requires-python = ">=3.12"
 keywords = ["mcp", "model-context-protocol", "claude-code", "codex", "chatgpt", "gemini",
             "claude", "ai-agents", "multi-agent", "llm", "cli"]
@@ -29,7 +29,7 @@ dependencies = [
     "platformdirs>=4",
     "pydantic>=2.9",
     "starlette>=1.0",
-    "typer>=0.15",
+    "typer>=0.15.4",  # 0.15.0-0.15.3 crash on usage errors/--help with click>=8.2
     "tzlocal>=5",
     "uvicorn>=0.30",
     "websockets>=14",
@@ -79,6 +79,7 @@ typeCheckingMode = "standard"
 
 [dependency-groups]
 dev = [
+    "httpx>=0.28",  # starlette.testclient at starlette's minimum (1.0); newer ones use httpx2
     "pyright>=1.1.414",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.4.1.post1",

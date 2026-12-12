@@ -23,6 +23,7 @@ from typing import Any, Protocol
 
 from ian.domain.errors import IanError
 from ian.domain.models import AskRequest, AskResult, Attachment
+from ian.domain.redaction import redact
 
 
 @dataclass(slots=True)
@@ -128,7 +129,7 @@ class JobRunner:
             job.status, job.error = "failed", exc.to_dict()
         except Exception as exc:  # recorded, never lost
             job.status, job.error = "failed", {"code": "internal",
-                                               "message": f"{type(exc).__name__}: {exc}"}
+                                               "message": redact(f"{type(exc).__name__}: {exc}")}
         finally:
             self.store.save(job)
             self._tasks.pop(job.id, None)

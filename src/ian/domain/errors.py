@@ -6,6 +6,11 @@ phrase-matched Gemini's quota text and broke silently when Google reworded it.
 
 from __future__ import annotations
 
+import functools
+from collections.abc import Callable
+
+from ian.domain.redaction import redact
+
 
 class IanError(Exception):
     code = "ian_error"
@@ -17,7 +22,9 @@ class IanError(Exception):
         self.provider = provider
 
     def to_dict(self) -> dict[str, str | None]:
-        return {"code": self.code, "message": self.message, "hint": self.hint,
+        """Agent/storage-facing form. Redacted here, once, so no caller can forget it
+        (job and task records, consult answers and tool results all use this)."""
+        return {"code": self.code, "message": redact(self.message), "hint": redact(self.hint),
                 "provider": self.provider}
 
 
@@ -53,6 +60,14 @@ class NeedsUser(IanError):
     code = "needs_user"
 
 
+class VaultUnreadable(NeedsUser):
+    """The stored sessions cannot be decrypted with any key IAN can reach (the OS keyring
+    is locked/unavailable in this session, IAN_VAULT_KEY differs, or an entry is damaged).
+    IAN never mints a new key over existing sessions: that would orphan them silently."""
+
+    code = "vault_unreadable"
+
+
 class Challenge(IanError):
     """The service put up an anti-bot challenge IAN will not solve on the user's behalf."""
 
@@ -71,6 +86,30 @@ class ProtocolDrift(IanError):
     """The service answered in a shape the adapter does not understand (it changed)."""
 
     code = "protocol_drift"
+
+
+def drift_guard[**P, R](provider: str) -> Callable[[Callable[P, R]], Callable[P, R]]:
+    """Decorator for pure wire-format parsers: a shape they do not expect (a list where a
+    dict was, a missing key, a short array) becomes a typed ProtocolDrift instead of a
+    TypeError/KeyError/IndexError that reaches the agent as a bare "Error executing tool".
+    The message names the parser, never the payload (it may hold account data)."""
+
+    def wrap(fn: Callable[P, R]) -> Callable[P, R]:
+        @functools.wraps(fn)
+        def guarded(*args: P.args, **kwargs: P.kwargs) -> R:
+            try:
+                return fn(*args, **kwargs)
+            except (TypeError, KeyError, IndexError, AttributeError, ValueError) as exc:
+                raise ProtocolDrift(
+                    f"{provider} answered in a shape IAN does not understand "
+                    f"({fn.__name__}: {type(exc).__name__}).",
+                    hint="The web app changed. Retry once; if it persists, use another "
+                         "provider and report it (IAN needs an update).",
+                    provider=provider) from exc
+
+        return guarded
+
+    return wrap
 
 
 class UpstreamError(IanError):

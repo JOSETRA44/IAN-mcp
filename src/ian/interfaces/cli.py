@@ -14,7 +14,11 @@ import typer
 from ian.domain.errors import IanError
 from ian.domain.models import AskRequest, Credentials
 
+# pretty_exceptions_show_locals=False: Typer before 0.23 (incl. our minimum, 0.15.4) prints
+# every frame's local variables in a traceback; during `ian login --import` or a worker
+# turn those include cookie values. Never rely on the dependency's default here.
 app = typer.Typer(no_args_is_help=True, add_completion=False,
+                  pretty_exceptions_show_locals=False,
                   help="IAN — use your logged-in web AI sessions from the terminal / MCP.")
 
 
@@ -24,21 +28,39 @@ def _svc():
     return service()
 
 
+def _fail(exc: IanError) -> typer.Exit:
+    """Print a typed failure (redacted, with its hint) and return the exit to raise."""
+    err = exc.to_dict()
+    typer.secho(f"✗ {err['code']}: {err['message']}", fg="red", err=True)
+    if err["hint"]:
+        typer.secho(f"  → {err['hint']}", fg="yellow", err=True)
+    return typer.Exit(1)
+
+
 def _run(coro: Any) -> Any:
     try:
         return asyncio.run(coro)
     except IanError as exc:
-        typer.secho(f"✗ {exc.code}: {exc.message}", fg="red", err=True)
-        if exc.hint:
-            typer.secho(f"  → {exc.hint}", fg="yellow", err=True)
-        raise typer.Exit(1) from None
+        raise _fail(exc) from None
 
 
 def _load_cookie_export(path: Path) -> list[dict[str, Any]]:
-    data = json.loads(path.read_text(encoding="utf-8"))
+    """Read a cookie export. Errors name the position/field, never a cookie value."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise typer.BadParameter(f"cannot read {path} as JSON ({type(exc).__name__}).",
+                                 param_hint="--import") from None
     cookies = data.get("cookies", data) if isinstance(data, dict) else data
+    if not isinstance(cookies, list):
+        raise typer.BadParameter("expected a JSON list of cookies (or {\"cookies\": [...]}).",
+                                 param_hint="--import")
     out = []
-    for c in cookies:
+    for i, c in enumerate(cookies, 1):
+        if not isinstance(c, dict) or not isinstance(c.get("name"), str) \
+                or not isinstance(c.get("value"), str):
+            raise typer.BadParameter(f"cookie #{i} needs string 'name' and 'value' fields.",
+                                     param_hint="--import")
         out.append({"name": c["name"], "value": c["value"], "domain": c.get("domain", ""),
                     "path": c.get("path", "/"),
                     "expires": c.get("expires", c.get("expirationDate", -1)),
@@ -399,7 +421,7 @@ def mcp_command() -> list[str]:
 
 
 config_app = typer.Typer(help="Show or change settings (<IAN_HOME>/config.toml).",
-                         no_args_is_help=True)
+                         no_args_is_help=True, pretty_exceptions_show_locals=False)
 app.add_typer(config_app, name="config")
 
 
@@ -497,6 +519,11 @@ def doctor(live: Annotated[bool, typer.Option(
     if not accounts:
         line(False, "sessions", "none", "sign in once: `ian login gemini` (or chatgpt, claude)")
     for pid, account in accounts:
+        try:
+            svc.vault.load(pid, account)
+        except IanError as exc:  # e.g. vault_unreadable: the key is not reachable here
+            line(False, f"session {pid}/{account}", exc.code, exc.to_dict()["hint"] or "")
+            continue
         if live:
             st = _run(svc.provider_status(pid, account))
             line(st.get("session") == "fresh", f"session {pid}/{account}", st.get("session", ""),
@@ -520,7 +547,10 @@ def main() -> None:
     from ian.infrastructure import config
 
     config.apply()  # config.toml fills unset env vars, before anything reads them
-    app()
+    try:
+        app()
+    except IanError as exc:  # raised outside _run (e.g. an unknown provider name)
+        raise SystemExit(_fail(exc).exit_code) from None
 
 
 if __name__ == "__main__":

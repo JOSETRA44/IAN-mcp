@@ -17,7 +17,7 @@ def client(monkeypatch):
     container.service().vault.save(Credentials("fake", "default"))
     from ian.interfaces.web.app import TOKEN, create_app
 
-    with TestClient(create_app()) as c:
+    with TestClient(create_app(), base_url="http://127.0.0.1:8765") as c:
         c.headers.update({"x-ian-token": TOKEN})
         yield c
     for f in (container.service, container.context, container.tasks, container.jobs,

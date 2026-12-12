@@ -21,6 +21,10 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from ian.domain.errors import drift_guard
+
+_guard = drift_guard("Gemini")
+
 # Known service error codes (part[5][2][0][1][0]).
 ERR_TEMPORARY = 1013
 ERR_USAGE_LIMIT = 1037
@@ -93,6 +97,7 @@ def _at(obj: Any, *path: int) -> Any:
     return obj
 
 
+@_guard
 def iter_frames(raw: str) -> list[list[Any]]:
     """Split a (possibly partial) response into its JSON frames, tolerating the
     length-prefix lines and the XSSI guard."""
@@ -111,6 +116,7 @@ def iter_frames(raw: str) -> list[list[Any]]:
     return frames
 
 
+@_guard
 def parse_reply(raw: str, previous: ThreadState | None = None) -> ParsedReply:
     """Fold every frame into the final reply. Later frames carry the fuller text."""
     out = ParsedReply(thread=previous or ThreadState())
@@ -134,9 +140,8 @@ def parse_reply(raw: str, previous: ThreadState | None = None) -> ParsedReply:
             rid = _at(body, 1, 1) or rid
             if isinstance(_at(body, 25), str):
                 context = body[25]
-            candidates = _at(body, 4) or []
-            if candidates:
-                cand = candidates[0]
+            cand = _at(body, 4, 0)  # first candidate; a drifted slot is skipped, not fatal
+            if isinstance(cand, list):
                 rcid = _at(cand, 0) or rcid
                 text = _at(cand, 22, 0) or _at(cand, 1, 0)
                 if isinstance(text, str) and len(text) >= len(out.text):
@@ -174,6 +179,7 @@ def build_batch_form(rpcid: str, payload: str, at_token: str) -> dict[str, str]:
     return {"f.req": json.dumps([[[rpcid, payload, None, "generic"]]]), "at": at_token}
 
 
+@_guard
 def parse_batch(raw: str, rpcid: str) -> Any:
     """Decoded body of the first `wrb.fr` part answering `rpcid`, or None."""
     for frame in iter_frames(raw):
@@ -195,6 +201,7 @@ class GeminiModel:
     number: int  # goes into the model header and inner[79]
 
 
+@_guard
 def account_capacity(body: Any) -> tuple[int, int]:
     """(capacity, capacity_field) for the model header, from account flags (knowledge from
     gemini_webapi; 21/22 tier -> field 13, 115 cap -> 4, 16 tier|106 cap -> 3,
@@ -212,6 +219,7 @@ def account_capacity(body: Any) -> tuple[int, int]:
     return (2, 12) if 8 in tiers or 19 in caps else (1, 12)
 
 
+@_guard
 def parse_user_status(body: Any) -> tuple[str, list[GeminiModel]]:
     """(plan, models) from the GET_USER_STATUS RPC."""
     capacity, _ = account_capacity(body)
@@ -248,6 +256,7 @@ def list_chats_payload(limit: int, pinned: bool) -> str:
     return json.dumps([limit, None, [1 if pinned else 0, None, 1]])
 
 
+@_guard
 def parse_chat_list(body: Any) -> list[tuple[str, str, float]]:
     """[(cid, title, epoch_seconds)] from a MaZiqc answer (body[2])."""
     out = []
@@ -266,6 +275,7 @@ def chat_turns_payload(cid: str, limit: int = 50) -> str:
     return json.dumps([cid, limit, None, 1, [1], [4], None, 1])
 
 
+@_guard
 def parse_chat_turns(body: Any) -> list[tuple[str, str]]:
     """[(role, text)] oldest first from a hNvQHb answer (turns come newest first)."""
     out: list[tuple[str, str]] = []
