@@ -1,8 +1,8 @@
 import os
 
 import pytest
-from cryptography.exceptions import InvalidTag
 
+from ian.domain.errors import VaultUnreadable
 from ian.domain.models import Credentials
 from ian.infrastructure.security.redact import redact
 from ian.infrastructure.security.vault import EncryptedFileVault
@@ -26,14 +26,14 @@ def test_vault_entry_cannot_be_moved_to_another_account(vault):
     src = vault._file("gemini", "a")
     dst = vault._file("gemini", "b")
     dst.write_bytes(src.read_bytes())
-    with pytest.raises(InvalidTag):
+    with pytest.raises(VaultUnreadable):
         vault.load("gemini", "b")
 
 
 def test_vault_wrong_key_fails(vault, tmp_path):
     vault.save(Credentials("gemini", "a"))
     other = EncryptedFileVault(vault.dir, key=os.urandom(32))
-    with pytest.raises(InvalidTag):
+    with pytest.raises(VaultUnreadable):
         other.load("gemini", "a")
 
 

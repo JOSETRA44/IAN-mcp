@@ -1,27 +1,31 @@
 <img width="1600" height="500" alt="IAN MCP" src="https://github.com/user-attachments/assets/6cc212c2-c756-4f5c-b70a-451dc93d35d4" />
 
-# IAN — web AI sessions as tools for terminal agents
+# IAN — use your ChatGPT, Gemini and Claude.ai web sessions as MCP tools
 
 <!-- mcp-name: io.github.JOSETRA44/ian-mcp -->
 
 [![CI](https://github.com/JOSETRA44/IAN-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/JOSETRA44/IAN-mcp/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ian-mcp)](https://pypi.org/project/ian-mcp/)
 [![Python](https://img.shields.io/pypi/pyversions/ian-mcp)](https://pypi.org/project/ian-mcp/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/JOSETRA44/IAN-mcp/blob/main/LICENSE)
 
-IAN lets Claude Code, Codex, OpenCode, Gemini CLI and any MCP client use **your own
-logged-in web accounts** of Gemini, ChatGPT, Claude.ai and other web AIs as tools —
-no API keys; usage counts against your web plan.
+IAN is an MCP server and command-line tool. It lets terminal AI agents (Claude Code,
+Codex, Gemini CLI, OpenCode or any other MCP client) ask ChatGPT, Gemini and Claude.ai
+through **your own logged-in web accounts**. No API keys: usage counts against your web
+plan.
+
+Created and maintained by **José Gabriel Huanaco Muñoz**
+([@JOSETRA44](https://github.com/JOSETRA44)). MIT licence.
 
 - **HTTP-first, browser on demand.** You sign in once in a dedicated browser window that
   closes itself; afterwards IAN talks to the service over HTTP. A browser is relaunched
   (headless, for seconds) only when HTTP cannot renew the session. Why this is possible —
   and where it is not — is measured in
-  [`docs/research/2026-11-05-session-evidence.md`](docs/research/2026-11-05-session-evidence.md).
+  [`docs/research/2026-11-05-session-evidence.md`](https://github.com/JOSETRA44/IAN-mcp/blob/main/docs/research/2026-11-05-session-evidence.md).
 - **Your credentials stay yours.** Sessions are encrypted at rest (key in the OS keyring),
   never logged, never put in file names, and IAN never touches your everyday browser.
 - **Scales to many providers.** Each web AI is a plugin discovered through Python entry
-  points ([adding a provider](docs/providers/adding-a-provider.md)).
+  points ([adding a provider](https://github.com/JOSETRA44/IAN-mcp/blob/main/docs/providers/adding-a-provider.md)).
 
 ## Status (2026-11-06) — every ✅ was verified live on real accounts
 
@@ -54,6 +58,10 @@ ChatGPT: a completely normal browser window, session read afterwards). You sign 
 
 Requires Python 3.12+ (tested on 3.12–3.14, Windows and Linux; macOS in CI) and, for
 signing in, Chrome, Edge, Chromium or Brave.
+
+> **Not on PyPI yet.** Until the first release, install from GitHub with
+> `uv tool install git+https://github.com/JOSETRA44/IAN-mcp`, then continue from
+> `ian doctor` below. The `uvx ian-mcp` forms work once the package is published.
 
 ```bash
 uv tool install ian-mcp        # or: pipx install ian-mcp   ·   pip install ian-mcp
@@ -144,7 +152,7 @@ ian install opencode   # prints the JSON block for opencode.json
 
 Agent guidance (when to continue a thread vs. quote context, how to avoid flattering
 answers, how to keep context small) ships as a skill: `ian install skill --apply` copies
-[`src/ian/skills/ian/SKILL.md`](src/ian/skills/ian/SKILL.md) (shipped inside the package) to `~/.claude/skills/ian`.
+[`src/ian/skills/ian/SKILL.md`](https://github.com/JOSETRA44/IAN-mcp/blob/main/src/ian/skills/ian/SKILL.md) (shipped inside the package) to `~/.claude/skills/ian`.
 
 Errors come back as `is_error` with a `code` and an actionable `hint` (e.g.
 `not_logged_in` → "ask the user to run `ian login gemini`").
@@ -163,9 +171,9 @@ src/ian/
   interfaces/      cli.py (typer), mcp_server.py (MCP SDK v2), web/ (Starlette + static UI)
   container.py     composition root
 ```
-Decisions: [ADR-0001 Python](docs/adr/0001-python.md) ·
-[ADR-0002 transport ladder](docs/adr/0002-transport-ladder.md) ·
-[ADR-0003 session ownership](docs/adr/0003-session-ownership.md)
+Decisions: [ADR-0001 Python](https://github.com/JOSETRA44/IAN-mcp/blob/main/docs/adr/0001-python.md) ·
+[ADR-0002 transport ladder](https://github.com/JOSETRA44/IAN-mcp/blob/main/docs/adr/0002-transport-ladder.md) ·
+[ADR-0003 session ownership](https://github.com/JOSETRA44/IAN-mcp/blob/main/docs/adr/0003-session-ownership.md)
 
 ## Configuration
 ```bash
@@ -190,9 +198,9 @@ the file, so containers and CI can still set anything:
 
 ## Development
 ```bash
-uv sync
+uv sync --locked
 uv run pytest -q                 # offline suite
-uv run ruff check src tests && uv run pyright
+uv run ruff check src tests tools && uv run pyright
 uv run python tools/e2e_mcp.py fake "hola" --continue "otra"   # MCP over stdio
 uv run python tools/ui_check.py   # drives the web UI with real keyboard/mouse (isolated home)
 uv run python tools/measure_mcp_cost.py --live   # tokens the MCP tools cost an agent
@@ -201,6 +209,18 @@ uv run python tools/eval_agents.py --tasks context-cache --repeat 5   # A/B with
 `eval_agents.py` runs the same agent CLI with and without IAN (isolated: no shell, `~/.ian`
 unreadable), records time/tokens/cost/tool calls, and has a blind judge score each pair
 against a rubric. It spends the agent's plan (and web-AI quota for IAN runs).
+
+## Security
+
+How sessions are stored and how to report a vulnerability:
+[SECURITY.md](https://github.com/JOSETRA44/IAN-mcp/blob/main/SECURITY.md). Sessions are
+encrypted at rest, vault files are named by hash, credential-looking values are redacted
+from errors and tool output, and `ian ui` only answers requests addressed to loopback.
+
+## Author
+
+IAN is written by José Gabriel Huanaco Muñoz ([@JOSETRA44](https://github.com/JOSETRA44)).
+Issues and pull requests are welcome: [CONTRIBUTING.md](https://github.com/JOSETRA44/IAN-mcp/blob/main/CONTRIBUTING.md).
 
 > Unofficial. Uses your personal web sessions; automated use may conflict with a service's
 > terms and can get an account rate-limited or flagged. Keep volumes human-scale.

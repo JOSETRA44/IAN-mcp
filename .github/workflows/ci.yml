@@ -1,35 +1,89 @@
 name: CI
 on:
   push:
-    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The uv that wrote uv.lock (lock revision 5); bump together with `uv lock`.
+  UV_VERSION: "0.13.14"
+
+# Offline only: the `fake` provider and fixtures. No job here holds a session, a secret or
+# talks to Gemini/ChatGPT/Claude.ai.
 jobs:
   test:
     name: ${{ matrix.os }} · py${{ matrix.python }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python: ["3.12", "3.13", "3.14"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
           python-version: ${{ matrix.python }}
-      - run: uv sync
-      - run: uv run ruff check src tests tools
-      - run: uv run pyright
-      - run: uv run pytest -q
-      - name: Build and smoke-test the installed package
+      - run: uv sync --locked  # fails if uv.lock is stale instead of re-resolving it
+      - run: uv run --locked ruff check src tests tools
+      - run: uv run --locked pyright
+      - run: uv run --locked pytest -q
+      - name: Build, install in a clean venv, smoke-test (CLI, MCP stdio via ian and ian-mcp)
         shell: bash
         run: |
           uv build
           uv venv .smoke -p ${{ matrix.python }}
           if [ -f .smoke/bin/python ]; then PY=.smoke/bin/python; BIN=.smoke/bin; else PY=.smoke/Scripts/python.exe; BIN=.smoke/Scripts; fi
           uv pip install -p "$PY" dist/*.whl
-          PATH="$PWD/$BIN:$PATH" "$PY" tools/smoke_installed.py
+          PATH="$PWD/$BIN:$PATH" "$PY" -I tools/smoke_installed.py
+
+  lowest:
+    # The declared minimums must be true: `typer>=0.15` allowed releases that crash with
+    # current click, found only by resolving the lowest versions (2026-12-12).
+    name: lowest declared dependencies · py3.12
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.12"
+      - run: uv run --isolated --resolution lowest-direct -p 3.12 pytest -q
+
+  package:
+    # What PyPI and the MCP Registry will check, checked here first (nothing is published).
+    name: package metadata · MCP Registry manifest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.12"
+      - run: uv build
+      - name: PyPI would accept the metadata and render the README
+        run: uvx twine@7.0.0 check --strict dist/*
+      - name: The published README carries the mcp-name marker the registry verifies
+        run: |
+          NAME=$(jq -r .name server.json)
+          unzip -p dist/*.whl '*/METADATA' | grep -qF "mcp-name: $NAME"
+          tar -xzOf dist/*.tar.gz --wildcards '*/PKG-INFO' | grep -qF "mcp-name: $NAME"
+      - name: server.json validates against the schema it declares
+        run: uvx check-jsonschema@0.40.0 --schemafile "$(jq -r '."$schema"' server.json)" server.json

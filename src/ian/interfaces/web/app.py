@@ -5,6 +5,9 @@ same application services.
 Security: binds to loopback only; every /api call must carry the per-process token that is
 injected into the served page (another site in the browser cannot read it, so it cannot
 spend the user's web-plan quota); artifacts are served only from IAN's artifacts folder.
+Requests whose Host is not a loopback name are refused: with DNS rebinding a hostile page
+on attacker.example re-resolves its own name to 127.0.0.1, becomes same-origin with this
+server, and could otherwise read the token from `/` and drive the API.
 """
 
 from __future__ import annotations
@@ -15,10 +18,12 @@ from pathlib import Path
 from typing import Any
 
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from ian.application.tasks import AssignmentSpec
 from ian.container import context, metrics, service, tasks
@@ -223,8 +228,36 @@ async def artifact(request: Request) -> Response:
     return FileResponse(target)
 
 
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _host_name(header: str) -> str:
+    """Host header → bare name: "127.0.0.1:8765" → "127.0.0.1", "[::1]:8765" → "::1"."""
+    header = header.strip().lower()
+    if header.startswith("["):
+        return header[1:header.find("]")] if "]" in header else ""
+    return header.rsplit(":", 1)[0] if header.count(":") == 1 else header
+
+
+class LoopbackHostOnly:
+    """Reject any request whose Host header is not a loopback name (DNS rebinding)."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] in ("http", "websocket"):
+            host = next((v.decode("latin-1") for k, v in scope.get("headers", [])
+                         if k == b"host"), "")
+            if _host_name(host) not in LOOPBACK_HOSTS:
+                if scope["type"] == "http":
+                    await Response("Invalid host", status_code=400)(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
 def create_app() -> Starlette:
-    return Starlette(routes=[
+    return Starlette(middleware=[Middleware(LoopbackHostOnly)], routes=[
         Route("/", index),
         Route("/api/state", state),
         Route("/api/workspaces", create_workspace, methods=["POST"]),

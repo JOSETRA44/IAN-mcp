@@ -7,7 +7,9 @@ report a problem.
 - **Sessions** (cookies/tokens) live in `<IAN_HOME>/vault/` (default `~/.ian`), each one
   encrypted with AES-GCM. The key is kept in the OS keyring (Windows Credential Manager,
   macOS Keychain, Secret Service); without a keyring it is a `0600` key file next to the
-  vault, or `IAN_VAULT_KEY` (base64) for CI/containers.
+  vault, or `IAN_VAULT_KEY` (base64) for CI/containers. IAN picks the key that actually
+  opens the stored sessions and never creates a new key over existing ones; if no
+  reachable key opens them (e.g. a locked keyring) it reports `vault_unreadable`.
 - **File names are hashes**; no credential value appears in logs, errors, paths or test
   output (`redact()` filters agent-facing text).
 - **Your passwords are never seen or stored**: you sign in yourself in a dedicated browser
@@ -16,8 +18,9 @@ report a problem.
   your conversations used for context search. It never leaves your machine.
 
 ## Network surface
-- `ian ui` binds to loopback only and requires a per-process token for every API call, so
-  another site in your browser cannot drive it or spend your quota.
+- `ian ui` binds to loopback only, requires a per-process token for every API call and
+  refuses requests whose `Host` is not a loopback name (DNS rebinding), so another site in
+  your browser cannot drive it or spend your quota.
 - `ian mcp` / `ian-mcp` speak MCP over stdio only (no listening socket).
 - IAN talks only to the AI services you signed in to.
 

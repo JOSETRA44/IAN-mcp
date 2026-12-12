@@ -3,7 +3,7 @@
 ## Set up
 ```bash
 git clone https://github.com/JOSETRA44/IAN-mcp && cd IAN-mcp
-uv sync
+uv sync --locked
 uv run pytest -q && uv run ruff check src tests tools && uv run pyright
 uv run python tools/ui_check.py        # web UI with real keyboard/mouse (needs Chrome)
 uv run python tools/smoke_installed.py # after `uv tool install .`: the installed package

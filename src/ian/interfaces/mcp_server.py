@@ -18,6 +18,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
+from ian import __version__
 from ian.container import context, deliberation, jobs, metrics, service, tasks
 from ian.domain.errors import IanError
 from ian.domain.models import AskRequest, Attachment, Trace
@@ -40,7 +41,7 @@ you lack or self-contained sub-tasks:
 """
 
 mcp = MCPServer(name="ian", title="IAN — web AI sessions", instructions=INSTRUCTIONS,
-                version="0.2.0")
+                version=__version__)
 
 
 def _tool_errors[**P, R](fn: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
@@ -53,7 +54,7 @@ def _tool_errors[**P, R](fn: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable
         except IanError as exc:
             raise ToolError(redact(json.dumps(exc.to_dict(), ensure_ascii=False))) from exc
         except TimeoutError as exc:
-            raise ToolError(json.dumps({"code": "timeout", "message": str(exc),
+            raise ToolError(json.dumps({"code": "timeout", "message": redact(str(exc)),
                                         "hint": "Retry later."})) from exc
 
     return wrapper

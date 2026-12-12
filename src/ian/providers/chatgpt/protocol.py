@@ -13,7 +13,10 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from ian.domain.errors import drift_guard
 from ian.domain.models import ModelOption, NamedItem
+
+_guard = drift_guard("ChatGPT")
 
 POINTER_SCHEMES = ("sediment://", "file-service://")
 
@@ -55,6 +58,7 @@ def text_of(m: dict[str, Any]) -> str:
     return "".join(p for p in _parts(m) if isinstance(p, str))
 
 
+@_guard
 def path_to_leaf(conv: dict[str, Any]) -> list[dict[str, Any]]:
     """Messages from the root to the current node, in order."""
     mapping = conv.get("mapping") or {}
@@ -68,10 +72,12 @@ def path_to_leaf(conv: dict[str, Any]) -> list[dict[str, Any]]:
     return list(reversed(chain))
 
 
+@_guard
 def user_message_ids(conv: dict[str, Any]) -> list[str]:
     return [m["id"] for m in path_to_leaf(conv) if _role(m) == "user" and m.get("id")]
 
 
+@_guard
 def turn_after(conv: dict[str, Any], prompt: str, known_user_ids: set[str]) -> Turn:
     """The turn for our prompt: the newest *new* user message whose text matches it, and
     everything the assistant produced after it on the current branch."""
@@ -125,6 +131,7 @@ TOOL_NAMES = {"search": "web_search", "image_gen_tool_enabled": "image_generatio
               "canvas": "canvas"}
 
 
+@_guard
 def parse_models(data: dict[str, Any]) -> tuple[str | None, list[ModelOption]]:
     out: list[ModelOption] = []
     for m in data.get("models") or []:
@@ -154,6 +161,7 @@ def find_gizmo(obj: Any, depth: int = 0) -> tuple[str, str] | None:
     return None
 
 
+@_guard
 def parse_gizmos(items: list[Any], kind: str) -> list[NamedItem]:
     out = []
     for it in items or []:
