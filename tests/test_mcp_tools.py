@@ -54,3 +54,35 @@ async def test_task_errors_reach_the_agent_typed(fresh_container):
     a, b = (json.loads(str(e.value)) for e in (missing, no_id))
     assert (a["code"], b["code"]) == ("not_found", "bad_request")
     assert a["hint"] and b["hint"]
+
+
+async def test_cancelling_an_unknown_job_is_a_typed_error(fresh_container):
+    """`ian_job(cancel)` on an id IAN never issued answered `cancelled: false`, as if the
+    job existed but could not be stopped; `status` on the same id says job_not_found."""
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    with pytest.raises(ToolError) as exc:
+        await mcp_server.ian_job(job_id="job_nope", action="cancel")
+    err = json.loads(str(exc.value))
+    assert err["code"] == "job_not_found" and err["hint"]
+    container.jobs().store.save(Job(id="job_done", provider="fake", prompt="p", options={},
+                                    status="done", result={"text": "t"}))
+    out = await mcp_server.ian_job(job_id="job_done", action="cancel")
+    assert out == {"job_id": "job_done", "cancelled": False, "status": "done"}
+
+
+def test_agent_facing_text_names_only_real_cli_commands():
+    """A drift hint told agents to run `ian verify gemini`, a command that does not exist.
+    Every `ian <command>` IAN tells an agent or user to run must be a real command."""
+    import re
+    from pathlib import Path
+
+    import typer.main
+
+    from ian.interfaces.cli import app
+
+    commands = set(typer.main.get_command(app).commands)  # type: ignore[attr-defined]
+    root = Path(mcp_server.__file__).resolve().parents[1]
+    named = {m for f in root.rglob("*.py")
+             for m in re.findall(r"`ian ([a-z][a-z-]*)", f.read_text(encoding="utf-8"))}
+    assert named and named <= commands, sorted(named - commands)

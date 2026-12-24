@@ -182,3 +182,18 @@ def test_cli_cancels_a_worker_job():
         proc.kill()
         proc.wait()
         container.jobs.cache_clear()
+
+
+def test_cli_unknown_job_fails():
+    """`ian jobs <unknown id>` printed {"error": "not found"} and exited 0 (success)."""
+    from typer.testing import CliRunner
+
+    from ian import container
+    from ian.interfaces.cli import app
+
+    container.jobs.cache_clear()
+    try:
+        out = CliRunner().invoke(app, ["jobs", "job_nope"])
+        assert out.exit_code == 1 and "No such job" in out.output
+    finally:
+        container.jobs.cache_clear()

@@ -27,7 +27,7 @@ Created and maintained by **José Gabriel Huanaco Muñoz**
 - **Scales to many providers.** Each web AI is a plugin discovered through Python entry
   points ([adding a provider](https://github.com/JOSETRA44/IAN-mcp/blob/main/docs/providers/adding-a-provider.md)).
 
-## Status (2026-11-06) — every ✅ was verified live on real accounts
+## Status — every ✅ was verified live on real accounts (last live pass: 2026-11-06)
 
 | | chat / threads | model choice | reasoning | web search | images | files | deep research | assistants / projects |
 |---|---|---|---|---|---|---|---|---|
@@ -58,10 +58,6 @@ ChatGPT: a completely normal browser window, session read afterwards). You sign 
 
 Requires Python 3.12+ (tested on 3.12–3.14, Windows and Linux; macOS in CI) and, for
 signing in, Chrome, Edge, Chromium or Brave.
-
-> **Not on PyPI yet.** Until the first release, install from GitHub with
-> `uv tool install git+https://github.com/JOSETRA44/IAN-mcp`, then continue from
-> `ian doctor` below. The `uvx ian-mcp` forms work once the package is published.
 
 ```bash
 uv tool install ian-mcp        # or: pipx install ian-mcp   ·   pip install ian-mcp

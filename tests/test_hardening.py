@@ -278,3 +278,21 @@ def test_parsers_raise_only_typed_errors_on_drifted_shapes():
                 parse()
             except IanError as exc:
                 assert exc.code == "protocol_drift"
+
+
+def test_parser_drift_names_the_provider_by_id():
+    """Parser drift carried provider="Claude.ai"/"Gemini" (display names) while every other
+    error carries the id an agent passes back as ian_ask(provider=...)."""
+    import pytest
+
+    from ian.domain.errors import ProtocolDrift
+    from ian.providers.chatgpt import protocol as cg
+    from ian.providers.claude import protocol as cl
+    from ian.providers.gemini import protocol as gm
+
+    for parse, bad, pid, name in ((gm.account_capacity, [1] * 18, "gemini", "Gemini"),
+                                  (cl.parse_bootstrap, 1, "claude", "Claude.ai"),
+                                  (cg.path_to_leaf, 1, "chatgpt", "ChatGPT")):
+        with pytest.raises(ProtocolDrift) as exc:
+            parse(bad)  # type: ignore[arg-type]
+        assert exc.value.provider == pid and exc.value.message.startswith(name)

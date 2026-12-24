@@ -6,8 +6,9 @@ phrase-matched Gemini's quota text and broke silently when Google reworded it.
 
 from __future__ import annotations
 
+import contextlib
 import functools
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 from ian.domain.redaction import redact
 
@@ -88,7 +89,8 @@ class ProtocolDrift(IanError):
     code = "protocol_drift"
 
 
-def drift_guard[**P, R](provider: str) -> Callable[[Callable[P, R]], Callable[P, R]]:
+def drift_guard[**P, R](name: str, provider: str
+                         ) -> Callable[[Callable[P, R]], Callable[P, R]]:
     """Decorator for pure wire-format parsers: a shape they do not expect (a list where a
     dict was, a missing key, a short array) becomes a typed ProtocolDrift instead of a
     TypeError/KeyError/IndexError that reaches the agent as a bare "Error executing tool".
@@ -97,19 +99,29 @@ def drift_guard[**P, R](provider: str) -> Callable[[Callable[P, R]], Callable[P,
     def wrap(fn: Callable[P, R]) -> Callable[P, R]:
         @functools.wraps(fn)
         def guarded(*args: P.args, **kwargs: P.kwargs) -> R:
-            try:
+            with shape_errors_as_drift(provider, fn.__name__, name):
                 return fn(*args, **kwargs)
-            except (TypeError, KeyError, IndexError, AttributeError, ValueError) as exc:
-                raise ProtocolDrift(
-                    f"{provider} answered in a shape IAN does not understand "
-                    f"({fn.__name__}: {type(exc).__name__}).",
-                    hint="The web app changed. Retry once; if it persists, use another "
-                         "provider and report it (IAN needs an update).",
-                    provider=provider) from exc
 
         return guarded
 
     return wrap
+
+
+@contextlib.contextmanager
+def shape_errors_as_drift(provider: str, where: str, name: str | None = None
+                          ) -> Iterator[None]:
+    """The same rule at the adapter boundary: adapters also read service payloads outside
+    `protocol.py` (`r.json()` of a 200 interstitial page, `.get` on a reshaped body), and
+    such a failure must reach agents typed, not as a bare "Error executing tool"."""
+    try:
+        yield
+    except (TypeError, KeyError, IndexError, AttributeError, ValueError) as exc:
+        raise ProtocolDrift(
+            f"{name or provider} answered in a shape IAN does not understand "
+            f"({where}: {type(exc).__name__}).",
+            hint="The web app changed. Retry once; if it persists, use another "
+                 "provider and report it (IAN needs an update).",
+            provider=provider) from exc
 
 
 class UpstreamError(IanError):

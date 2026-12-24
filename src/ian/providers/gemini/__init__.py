@@ -151,8 +151,7 @@ class GeminiAdapter:
                                for m in models],
                        tools=["image_generation"],
                        notes=["plan inferred from account flags (gemini_webapi mapping)",
-                              "default_model = first listed (not confirmed as default)",
-                              "model selection pending (step 3)"])
+                              "default_model = first listed (not confirmed as default)"])
 
     async def ask(self, request: AskRequest, creds: Credentials,
                   conversation: Conversation | None) -> tuple[AskResult, dict[str, Any]]:
@@ -163,6 +162,12 @@ class GeminiAdapter:
             model_number: int | None = None
             if request.model:
                 status = await self._rpc(s, p.RPC_USER_STATUS)
+                if status is None:  # cannot validate the choice; never claim it is invalid
+                    raise UpstreamError(
+                        "Gemini's model list is unavailable right now, so the requested "
+                        "model could not be selected.",
+                        hint="Retry later, or omit `model` to use the account's default.",
+                        provider=INFO.id)
                 _, models = p.parse_user_status(status)
                 chosen = next((m for m in models if request.model in (m.id, m.label)), None)
                 if chosen is None:
@@ -205,7 +210,8 @@ class GeminiAdapter:
         if not reply.text and not reply.image_urls:
             raise ProtocolDrift(
                 f"Gemini answered ({reply.frames} frames) but no reply text was found.",
-                hint="The web protocol may have changed; run `ian verify gemini` and report.",
+                hint="The web protocol may have changed; report it at "
+                     "https://github.com/JOSETRA44/IAN-mcp/issues.",
                 provider=INFO.id)
         native = reply.thread.cid
         result = AskResult(

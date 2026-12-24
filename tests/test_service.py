@@ -113,3 +113,27 @@ async def test_consult_reports_failures_per_provider(svc):
 ])
 def test_recovery_policy(err, attempt, can_mint, minted, expected):
     assert next_recovery(err, attempt, can_mint=can_mint, already_minted=minted) == expected
+
+
+async def test_adapter_shape_errors_reach_callers_as_protocol_drift(svc, fake):
+    """A 200 answer that is not JSON (an interstitial page) made ChatGPT's adapter raise a
+    bare JSONDecodeError: agents got "Error executing tool" without a code, and consult —
+    which promises per-provider failures — lost every answer. Measured with ian_catalog."""
+    import json
+
+    from ian.domain.errors import ProtocolDrift
+
+    async def html_page(request, creds, conversation):
+        return json.loads("<html>Just a moment...</html>")
+
+    async def catalog(creds):
+        return {}.get("x")["models"]  # TypeError, as on a reshaped payload
+
+    fake.ask, fake.catalog = html_page, catalog
+    with pytest.raises(ProtocolDrift) as exc:
+        await svc.ask(AskRequest("fake", "x"))
+    assert exc.value.provider == "fake" and "JSONDecodeError" in exc.value.message
+    with pytest.raises(ProtocolDrift):
+        await svc.catalog("fake")
+    [answer] = await svc.consult(["fake"], "x")
+    assert answer.error and answer.error["code"] == "protocol_drift"

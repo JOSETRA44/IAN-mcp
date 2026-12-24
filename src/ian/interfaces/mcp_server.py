@@ -237,11 +237,14 @@ async def ian_job(
     if job_id is None:
         return {"jobs": [{"job_id": j.id, "provider": j.provider, "status": j.status,
                           "prompt": j.prompt[:80]} for j in runner.store.recent(20)]}
-    if action == "cancel":
-        return {"job_id": job_id, "cancelled": runner.cancel(job_id)}
     job = runner.store.get(job_id)
     if job is None:
-        raise ToolError(json.dumps({"code": "job_not_found", "message": f"No job {job_id}."}))
+        raise ToolError(json.dumps({"code": "job_not_found", "message": f"No job {job_id}.",
+                                    "hint": "ian_job() without job_id lists recent jobs."}))
+    if action == "cancel":
+        cancelled = runner.cancel(job_id)
+        return {"job_id": job_id, "cancelled": cancelled,
+                "status": "cancelled" if cancelled else job.status}
     out: dict[str, Any] = {"job_id": job.id, "provider": job.provider, "status": job.status,
                            "elapsed_s": round(job.updated_at - job.created_at, 1)}
     if job.result:

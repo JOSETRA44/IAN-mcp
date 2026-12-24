@@ -2,9 +2,31 @@
 
 All notable changes. Versions follow [SemVer](https://semver.org/); dates are UTC.
 
-## Unreleased
+## 0.2.0
+
+### Added
+- Observability from real turns: `ian metrics`, `/api/metrics`, *Observabilidad* view,
+  per-provider health in `ian_providers` (p50/p95, success, errors with messages,
+  recency-aware health, protective pause).
+- Web UI as a product: sections (Tareas · Valorar · Observabilidad), `Ctrl/⌘+K` command
+  menu, comparison table, per-answer retry/regenerate, verdicts and a rating queue,
+  version diff (`±`), archive/restore/delete, first-run checklist, mobile drawer,
+  WCAG AA text contrast, `?` shortcuts guide.
+- Answer cache for identical plain questions (`fresh=true` bypasses).
+- Detached `ian worker` processes: tasks and background jobs survive the UI or agent.
+- Account protection: typed rate-limit errors, backoff, 10-minute send pause.
+- `ian doctor`, `ian config show|set` (`<IAN_HOME>/config.toml`), `ian-mcp` executable
+  (`uvx ian-mcp`), MCP Registry manifest (`server.json`).
+- Evaluation harness `tools/eval_agents.py` (isolated A/B with blind judge),
+  `tools/ui_check.py` (real keyboard/mouse UI checks), `tools/smoke_installed.py`.
+- `ian jobs <job_id> --cancel` stops a background job from the terminal.
 
 ### Fixed
+- ChatGPT: tool `@mention` prefix broke send registration; new image requests landed
+  in an old thread (the menu's image entry navigates to an existing conversation).
+- MCP turns recorded as `cli`; provider-internal tool ids in metrics.
+- Installed packages: `ian install skill` (skill now shipped in the package), durable MCP
+  command under `uvx`/`pipx`, browser detection on Linux/macOS, `mcp>=2.3` requirement.
 - Vault: a key file created without an OS keyring was ignored once a keyring appeared,
   and a process without keyring access minted a new key file; either way every stored
   session became undecryptable. The key is now chosen by opening an existing entry, a new
@@ -40,44 +62,28 @@ All notable changes. Versions follow [SemVer](https://semver.org/); dates are UT
   typed errors `not_found`, `bad_request` and `not_ready`, each with a hint.
 - The offline `fake` provider reused `fake:c1`, `fake:c2`… in every process, so worker
   turns merged unrelated threads in the local index.
-
-### Added
-- `ian jobs <job_id> --cancel` stops a background job from the terminal.
-
-### Changed
-- CI: actions pinned by commit SHA, `uv sync --locked`, a lowest-dependency job, a
-  package job (twine check, `mcp-name` in the built metadata, `server.json` schema), and
-  the smoke test also drives the `ian-mcp` entry point. Release: test gate and a pinned,
-  checksum-verified `mcp-publisher`.
-
-## 0.2.0 — 2026-11-07
-
-### Added
-- Observability from real turns: `ian metrics`, `/api/metrics`, *Observabilidad* view,
-  per-provider health in `ian_providers` (p50/p95, success, errors with messages,
-  recency-aware health, protective pause).
-- Web UI as a product: sections (Tareas · Valorar · Observabilidad), `Ctrl/⌘+K` command
-  menu, comparison table, per-answer retry/regenerate, verdicts and a rating queue,
-  version diff (`±`), archive/restore/delete, first-run checklist, mobile drawer,
-  WCAG AA text contrast, `?` shortcuts guide.
-- Answer cache for identical plain questions (`fresh=true` bypasses).
-- Detached `ian worker` processes: tasks and background jobs survive the UI or agent.
-- Account protection: typed rate-limit errors, backoff, 10-minute send pause.
-- `ian doctor`, `ian config show|set` (`<IAN_HOME>/config.toml`), `ian-mcp` executable
-  (`uvx ian-mcp`), MCP Registry manifest (`server.json`).
-- Evaluation harness `tools/eval_agents.py` (isolated A/B with blind judge),
-  `tools/ui_check.py` (real keyboard/mouse UI checks), `tools/smoke_installed.py`.
-
-### Fixed
-- ChatGPT: tool `@mention` prefix broke send registration; new image requests landed
-  in an old thread (the menu's image entry navigates to an existing conversation).
-- MCP turns recorded as `cli`; provider-internal tool ids in metrics.
-- Installed packages: `ian install skill` (skill now shipped in the package), durable MCP
-  command under `uvx`/`pipx`, browser detection on Linux/macOS, `mcp>=2.3` requirement.
+- A provider payload that is not the expected shape outside the pure parsers (e.g. a 200
+  interstitial page that is not JSON) escaped as a bare `JSONDecodeError`/`AttributeError`:
+  agents got "Error executing tool" without a code and `ian_consult` lost every answer.
+  Adapter calls now raise the typed `protocol_drift`, and parser drift names the provider
+  by id (`gemini`, not `Gemini`).
+- Gemini: when the model-list RPC was unavailable, `ian_ask(model=…)` claimed the model
+  "is not available on this account" with an empty list; it is now `upstream_error`.
+- Gemini draws images from a plain prompt, so such a turn was served from the answer
+  cache without its `artifacts` (while `applied.images` said 1). Turns that produced
+  files are no longer cached.
+- `ian_job(action="cancel")` on an unknown id answered `cancelled: false` instead of
+  `job_not_found`; `ian jobs <unknown id>` exited 0. Cancel also reports the job status.
+- Agent-facing text named a non-existent `ian verify` command, and `ian_catalog` notes
+  still said model/reasoning/tools selection was "pending" although it is accepted.
 
 ### Changed
 - Leaner MCP schemas (−16 % tokens), compact `ian_catalog` (−48 %), `ian_conversations`
   folded into `ian_context()`.
+- CI: actions pinned by commit SHA, `uv sync --locked`, a lowest-dependency job, a
+  package job (twine check, `mcp-name` in the built metadata, `server.json` schema), and
+  the smoke test also drives the `ian-mcp` entry point. Release: test gate and a pinned,
+  checksum-verified `mcp-publisher`.
 
 ## 0.1.0 — 2026-11-05
 - First release: Gemini, Claude.ai and ChatGPT providers, MCP + CLI, context layer,

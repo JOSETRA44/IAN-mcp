@@ -67,3 +67,32 @@ def test_quota_code_maps_to_typed_error():
 
     with pytest.raises(QuotaExhausted):
         GeminiAdapter._raise_for_code(p.ERR_USAGE_LIMIT)
+
+
+async def test_model_choice_when_the_model_list_is_unavailable_is_upstream_not_unsupported(
+        monkeypatch):
+    """When the model-list RPC failed, asking for a model said it 'is not available on this
+    account' with an empty 'Valid:' list — an outage reported as a false capability claim."""
+    import pytest
+
+    import ian.providers.gemini as gemini
+    from ian.domain.errors import UpstreamError
+    from ian.domain.models import AskRequest, Credentials
+
+    class _Session:
+        def __init__(self, *a, **k): ...
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+
+    async def no_rpc(s, rpcid, payload="[]"):
+        return None  # batchexecute answered non-200 / without the expected part
+
+    monkeypatch.setattr(gemini, "GoogleWebSession", _Session)
+    adapter = GeminiAdapter()
+    monkeypatch.setattr(adapter, "_rpc", no_rpc)
+    with pytest.raises(UpstreamError) as exc:
+        await adapter.ask(AskRequest(provider="gemini", prompt="hi", model="3.1 Pro"),
+                          Credentials("gemini", "default"), None)
+    assert exc.value.code == "upstream_error" and exc.value.hint
+    catalog = await adapter.catalog(Credentials("gemini", "default"))
+    assert not any("pending" in n for n in catalog.notes)

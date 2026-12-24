@@ -167,8 +167,7 @@ class ClaudeWebAdapter:
             return Catalog(provider=INFO.id, via=via, plan=plan,
                            default_model=models[0].id if models else None, models=models,
                            tools=tools, assistants=styles, projects=projects,
-                           notes=["default_model = first listed (not confirmed as default)",
-                                  "model/reasoning selection pending (step 3)"])
+                           notes=["default_model = first listed (not confirmed as default)"])
 
         return await self._run(creds, step)
 

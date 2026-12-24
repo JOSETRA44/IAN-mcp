@@ -188,8 +188,8 @@ class ChatGPTAdapter:
         tools = sorted({t for m in models for t in m.tools})
         return Catalog(provider=INFO.id, via="http", plan=plan, default_model=default,
                        models=models, tools=tools, assistants=gpts, projects=projects,
-                       notes=["model: verified via ?model=<id>; reasoning/tools selection "
-                              "pending (step 3)"])
+                       notes=["model: verified via ?model=<id>; reasoning: pick a model "
+                              "variant (-thinking/-instant)"])
 
     async def ask(self, request: AskRequest, creds: Credentials,
                   conversation: Conversation | None) -> tuple[AskResult, dict[str, Any]]:
