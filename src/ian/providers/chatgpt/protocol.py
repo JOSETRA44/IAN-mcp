@@ -16,7 +16,7 @@ from typing import Any
 from ian.domain.errors import drift_guard
 from ian.domain.models import ModelOption, NamedItem
 
-_guard = drift_guard("ChatGPT")
+_guard = drift_guard("ChatGPT", "chatgpt")
 
 POINTER_SCHEMES = ("sediment://", "file-service://")
 

@@ -21,7 +21,7 @@ from typing import Any
 from ian.domain.errors import drift_guard
 from ian.domain.models import ModelOption
 
-_guard = drift_guard("Claude.ai")
+_guard = drift_guard("Claude.ai", "claude")
 
 BASE = "https://claude.ai"
 ROOT_PARENT = "00000000-0000-4000-8000-000000000000"

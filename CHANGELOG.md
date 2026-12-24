@@ -62,6 +62,20 @@ All notable changes. Versions follow [SemVer](https://semver.org/); dates are UT
   typed errors `not_found`, `bad_request` and `not_ready`, each with a hint.
 - The offline `fake` provider reused `fake:c1`, `fake:c2`… in every process, so worker
   turns merged unrelated threads in the local index.
+- A provider payload that is not the expected shape outside the pure parsers (e.g. a 200
+  interstitial page that is not JSON) escaped as a bare `JSONDecodeError`/`AttributeError`:
+  agents got "Error executing tool" without a code and `ian_consult` lost every answer.
+  Adapter calls now raise the typed `protocol_drift`, and parser drift names the provider
+  by id (`gemini`, not `Gemini`).
+- Gemini: when the model-list RPC was unavailable, `ian_ask(model=…)` claimed the model
+  "is not available on this account" with an empty list; it is now `upstream_error`.
+- Gemini draws images from a plain prompt, so such a turn was served from the answer
+  cache without its `artifacts` (while `applied.images` said 1). Turns that produced
+  files are no longer cached.
+- `ian_job(action="cancel")` on an unknown id answered `cancelled: false` instead of
+  `job_not_found`; `ian jobs <unknown id>` exited 0. Cancel also reports the job status.
+- Agent-facing text named a non-existent `ian verify` command, and `ian_catalog` notes
+  still said model/reasoning/tools selection was "pending" although it is accepted.
 
 ### Changed
 - Leaner MCP schemas (−16 % tokens), compact `ian_catalog` (−48 %), `ian_conversations`

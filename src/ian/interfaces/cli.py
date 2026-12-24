@@ -274,10 +274,13 @@ def jobs(job_id: Annotated[str | None, typer.Argument()] = None,
         return
     if job_id:
         job = store.get(job_id)
+        if job is None:
+            typer.secho(f"No such job: {job_id} (`ian jobs` lists recent ones).",
+                        fg="yellow", err=True)
+            raise typer.Exit(1)
         from dataclasses import asdict
 
-        typer.echo(json.dumps(asdict(job) if job else {"error": "not found"},
-                              ensure_ascii=False, indent=1, default=str))
+        typer.echo(json.dumps(asdict(job), ensure_ascii=False, indent=1, default=str))
         return
     for j in store.recent(20):
         typer.echo(f"{j.id}  {j.status:11} {j.provider:8} {j.prompt[:60]}")

@@ -22,7 +22,12 @@ from datetime import UTC, datetime
 from typing import Protocol
 
 from ian.application.ports import HistoryAdapter
-from ian.domain.errors import CapabilityUnsupported, ConversationNotFound, IanError
+from ian.domain.errors import (
+    CapabilityUnsupported,
+    ConversationNotFound,
+    IanError,
+    shape_errors_as_drift,
+)
 from ian.domain.models import AskRequest, AskResult, RemoteConversation, TranscriptMessage
 
 AUTO_SYNC_AFTER_S = 15 * 60
@@ -122,14 +127,17 @@ class ContextService:
                     self.svc.vault.lock(provider, account)):
             creds = self.svc._creds(info, account)
             try:
-                remote = await adapter.list_history(creds, list_limit)
+                with shape_errors_as_drift(provider, "list_history"):
+                    remote = await adapter.list_history(creds, list_limit)
                 report.listed = len(remote)
                 known = self.index.known(provider)
                 changed = [c for c in sorted(remote, key=lambda c: -c.updated_at)
                            if known.get(c.native_id, -1) < c.updated_at]
                 report.skipped_unchanged = len(remote) - len(changed)
                 for conv in changed[:max_reads]:
-                    self.index.store(conv, await adapter.read_history(creds, conv.native_id))
+                    with shape_errors_as_drift(provider, "read_history"):
+                        messages = await adapter.read_history(creds, conv.native_id)
+                    self.index.store(conv, messages)
                     report.read += 1
                 report.deferred = max(0, len(changed) - max_reads)
                 if not report.deferred:

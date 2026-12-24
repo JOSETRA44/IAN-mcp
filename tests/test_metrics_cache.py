@@ -169,3 +169,26 @@ def test_metrics_show_the_protective_pause_and_canonical_tools():
     assert m.cooldown_until == 1001 + 50 + 600
     assert MetricsService(_Src(rows), clock=lambda: 1100).compact()["p"]["paused_for_s"] == 551
     assert MetricsService(_Src(rows), clock=lambda: 9999).providers()[0].cooldown_until is None
+
+
+async def test_answers_with_artifacts_are_not_cached(tmp_path, vault):
+    """Gemini generates images from a plain prompt (no tools), so such a turn was cached
+    without its artifacts: the hit said applied.images=1 but returned no saved path."""
+    from ian.domain.models import Artifact, AskResult
+
+    svc, fake, _ = _svc(tmp_path, vault)
+    img = tmp_path / "cat.png"
+    img.write_bytes(b"png")
+
+    async def ask(request, creds, conversation):
+        fake.calls += 1
+        r = AskResult(provider="fake", text="here", conversation_id=f"fake:c{fake.calls}",
+                      artifacts=[Artifact(kind="image", path=img)])
+        r.applied["images"] = 1
+        return r, {}
+
+    fake.ask = ask
+    await svc.ask(AskRequest("fake", "draw a cat"))
+    again = await svc.ask(AskRequest("fake", "draw a cat"))
+    assert fake.calls == 2 and not again.cached_at
+    assert [a.path for a in again.artifacts] == [img]

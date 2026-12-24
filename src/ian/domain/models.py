@@ -38,7 +38,7 @@ class Rung(StrEnum):
 
 
 class CapabilityStatus(StrEnum):
-    VERIFIED = "verified"  # passed a live probe (see `ian verify`)
+    VERIFIED = "verified"  # passed a live probe (evidence under docs/research/)
     EXPERIMENTAL = "experimental"  # implemented, not yet live-verified
     UNSUPPORTED = "unsupported"
 

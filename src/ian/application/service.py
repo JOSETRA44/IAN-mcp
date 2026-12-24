@@ -39,6 +39,7 @@ from ian.domain.errors import (
     NotLoggedIn,
     QuotaExhausted,
     SessionStale,
+    shape_errors_as_drift,
 )
 from ian.domain.models import (
     AskRequest,
@@ -103,7 +104,9 @@ class IanService:
                 status |= {"session": "missing", "hint": f"Run `ian login {provider}`."}
                 return status
             try:
-                status |= {"session": "fresh", "detail": await adapter.check_session(creds)}
+                with shape_errors_as_drift(adapter.info.id, "check_session"):
+                    detail = await adapter.check_session(creds)
+                status |= {"session": "fresh", "detail": detail}
             except IanError as exc:
                 status |= {"session": exc.code, "detail": exc.message, "hint": exc.hint}
             finally:
@@ -121,7 +124,8 @@ class IanService:
         async with (self._locks[(provider, account)], self.vault.lock(provider, account)):
             creds = self._creds(adapter.info, account)
             try:
-                return await adapter.catalog(creds)
+                with shape_errors_as_drift(adapter.info.id, "catalog"):
+                    return await adapter.catalog(creds)
             finally:
                 self.vault.save(creds)
 
@@ -175,7 +179,9 @@ class IanService:
             self._turn_finished(record, None, "internal", message=type(exc).__name__)
             raise
         self._turn_finished(record, result.conversation_id, None, result)
-        if key and self.answer_cache is not None:
+        # A turn that produced files (Gemini draws images from a plain prompt) is not
+        # idempotent and its artifacts are not stored: a hit would drop the saved paths.
+        if key and self.answer_cache is not None and not result.artifacts:
             self.answer_cache.put(key, info.id, {
                 "text": result.text, "conversation_id": result.conversation_id,
                 "url": result.url, "model": result.model, "applied": dict(result.applied)})
@@ -303,7 +309,8 @@ class IanService:
         while True:
             started = time.monotonic()
             try:
-                result, state = await adapter.ask(request, creds, conversation)
+                with shape_errors_as_drift(adapter.info.id, "ask"):
+                    result, state = await adapter.ask(request, creds, conversation)
                 result.elapsed_s = round(time.monotonic() - started, 2)
                 if rung is Rung.MINT:  # recovery path; otherwise keep what the adapter used
                     result.rung = rung

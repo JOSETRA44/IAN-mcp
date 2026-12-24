@@ -23,7 +23,7 @@ from typing import Any
 
 from ian.domain.errors import drift_guard
 
-_guard = drift_guard("Gemini")
+_guard = drift_guard("Gemini", "gemini")
 
 # Known service error codes (part[5][2][0][1][0]).
 ERR_TEMPORARY = 1013
